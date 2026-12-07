@@ -26,13 +26,14 @@ def main(argv=None):
     ap.add_argument("--audit", required=True, help="the audit's folder (with groups_of_not_current.csv)")
     ap.add_argument("--min", type=int, default=10, help="name groups held by at least this many members not current")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--sign-in", action="store_true", help="sign in in the browser even if a saved sign-in works")
     args = ap.parse_args(argv)
     rows = list(csv.DictReader(open(os.path.join(args.audit, "groups_of_not_current.csv"), encoding="utf-8")))
     ids = [r["group_id"] for r in rows if int(r["not_current_members"]) >= args.min]
     print(f"{len(ids)} groups held by at least {args.min} members who are not current")
     entra.SCOPES = "https://graph.microsoft.com/User.Read.All https://graph.microsoft.com/GroupMember.Read.All offline_access"
     auth = entra.GraphAuth(os.environ["ENTRA_TENANT"], os.environ["ENTRA_CLIENT_ID"])
-    auth.sign_in()
+    auth.sign_in(fresh=args.sign_in)
     specs = {f"g{i}": {"url": f"/groups/{gid}?$select=id,displayName,description"} for i, gid in enumerate(ids)}
     results = entra.run_all(auth, specs, 4, "group names")
     named, out = 0, []

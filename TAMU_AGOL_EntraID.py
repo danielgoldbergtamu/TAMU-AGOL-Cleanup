@@ -40,8 +40,10 @@
 import argparse
 import base64
 import csv
+import ctypes
 import hashlib
 import http.server
+import json
 import os
 import re
 import secrets
@@ -66,8 +68,37 @@ OUTPUT_COLUMNS = ["Username", "Email", "Name", "EmailsTried", "EntraID_Status", 
 
 
 # Sign-in: authorization code with PKCE and a localhost redirect, the same browser flow
-# Connect-MgGraph uses. Tokens are kept in memory only.
+# Connect-MgGraph uses. The sign-in is reused between runs (7 December 2026): the refresh token is saved,
+# encrypted with Windows DPAPI for this Windows user only, under %LOCALAPPDATA%\TAMU-AGOL-Cleanup (never in the
+# repository), and the next run tries it before opening a browser. A run that needs a permission the saved sign-in
+# does not have (tools/entra_group_names.py asks for GroupMember.Read.All) falls back to the browser. --sign-in on
+# each script forces a new browser sign-in, e.g. as another account. Off Windows nothing is saved.
 ###########################################################################################
+
+class _Blob(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi(data, protect):
+    """Encrypt (protect) or decrypt bytes with Windows DPAPI for the current user; None off Windows or on failure."""
+    if os.name != "nt":
+        return None
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, out = _Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), _Blob()
+    fn = ctypes.windll.crypt32.CryptProtectData if protect else ctypes.windll.crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(out)):   # 0x1: no UI
+        return None
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def token_cache_path(client_id):
+    base = os.getenv("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "TAMU-AGOL-Cleanup", f"entra-signin-{client_id[:8]}.bin")
+
+
 
 class GraphAuth:
     def __init__(self, tenant, client_id):
@@ -77,8 +108,41 @@ class GraphAuth:
         self.refresh_token = None
         self.expires_at = 0
         self.lock = threading.Lock()
+        self.cache = token_cache_path(client_id)
 
-    def sign_in(self):
+    def _load(self):
+        try:
+            saved = json.loads(_dpapi(open(self.cache, "rb").read(), False) or b"{}")
+        except (OSError, ValueError):
+            return None
+        return saved if saved.get("authority") == self.authority and saved.get("refresh_token") else None
+
+    def _save(self):
+        blob = _dpapi(json.dumps({"authority": self.authority, "refresh_token": self.refresh_token,
+                                  "saved_at": time.strftime("%Y-%m-%d %H:%M")}).encode(), True)
+        if not blob:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.cache), exist_ok=True)
+            with open(self.cache + ".tmp", "wb") as fh:
+                fh.write(blob)
+            os.replace(self.cache + ".tmp", self.cache)
+        except OSError:
+            pass   # not saved: the next run signs in in the browser
+
+    def sign_in(self, fresh=False):
+        """Reuse the saved sign-in if it still works and allows SCOPES; otherwise sign in in the browser."""
+        saved = None if fresh else self._load()
+        if saved:
+            try:
+                self._token({"grant_type": "refresh_token", "refresh_token": saved["refresh_token"]})
+                print(f"Reusing the Entra sign-in saved {saved.get('saved_at', '')} (--sign-in to sign in again).", flush=True)
+                return
+            except RuntimeError as e:
+                print(f"The saved Entra sign-in cannot be used ({str(e)[:120]}); signing in in the browser.", flush=True)
+        self._browser_sign_in()
+
+    def _browser_sign_in(self):
         verifier = secrets.token_urlsafe(64)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         state = secrets.token_urlsafe(16)
@@ -128,6 +192,8 @@ class GraphAuth:
         self.access_token = body["access_token"]
         self.refresh_token = body.get("refresh_token", self.refresh_token)
         self.expires_at = time.time() + int(body.get("expires_in", 3600))
+        if self.refresh_token:
+            self._save()
 
     def header(self):
         with self.lock:
@@ -383,6 +449,7 @@ def main():
     parser.add_argument("--limit", type=int, default=0, help="only the first N members (for testing)")
     parser.add_argument("--workers", type=int, default=4, help="batches in flight at once")
     parser.add_argument("--no-history", action="store_true", help="do not update HIST_Supervisors")
+    parser.add_argument("--sign-in", action="store_true", help="sign in in the browser even if a saved sign-in works")
     args = parser.parse_args()
 
     tenant, client_id = os.getenv("ENTRA_TENANT"), os.getenv("ENTRA_CLIENT_ID")
@@ -398,7 +465,7 @@ def main():
     print(f"{len(members)} members to look up.")
 
     auth = GraphAuth(tenant, client_id)
-    auth.sign_in()
+    auth.sign_in(fresh=args.sign_in)
     started = time.time()
 
     # 1. Match on userPrincipalName or mail.

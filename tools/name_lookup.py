@@ -30,6 +30,7 @@ def main():
     load_dotenv(os.path.join(REPO, ".env"), override=True)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--limit", type=int, default=0, help="only the first N emails (for testing)")
+    parser.add_argument("--sign-in", action="store_true", help="sign in in the browser even if a saved sign-in works")
     parser.add_argument("--workers", type=int, default=4, help="batches in flight at once")
     args = parser.parse_args()
     suffix = os.getenv("AGOL_USERNAME_SUFFIX", "")
@@ -53,7 +54,7 @@ def main():
         return
 
     auth = GraphAuth(os.getenv("ENTRA_TENANT"), os.getenv("ENTRA_CLIENT_ID"))
-    auth.sign_in()
+    auth.sign_in(fresh=args.sign_in)
     started = time.time()
     chunks = [todo[i:i + PER_REQUEST] for i in range(0, len(todo), PER_REQUEST)]
     specs = {str(i): {"url": users_url(f"userPrincipalName in ({odata_list([e for _, e in ch])}) or mail in ({odata_list([e for _, e in ch])})")}
