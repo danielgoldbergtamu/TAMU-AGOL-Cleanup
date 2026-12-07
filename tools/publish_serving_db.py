@@ -54,6 +54,11 @@ def main():
         con.execute(f"ATTACH '{tmp}' AS serve")
         for name in names:
             con.execute(f"CREATE TABLE serve.{db.q(name)} AS SELECT * FROM job.{db.q(name)}")
+        if "LIFEBOAT_Check" in names:   # each item's latest Lifeboat check, for the flag beside every item (7 Dec 2026)
+            con.execute("""CREATE TABLE serve.LIFEBOAT_Latest AS
+                SELECT item_id, CASE WHEN passed THEN 'confirmed' WHEN found = false THEN 'missing' ELSE 'failed' END AS state,
+                       checked_at, backup_year
+                FROM job.LIFEBOAT_Check QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1""")
         con.execute("USE serve")
         con.execute(STATUS_CHANGES_VIEW)
         if "dir_found" in [c_[0] for c_ in con.execute("SELECT column_name FROM information_schema.columns WHERE table_catalog = 'serve' AND table_name = 'SNAP_MemberStatus'").fetchall()]:

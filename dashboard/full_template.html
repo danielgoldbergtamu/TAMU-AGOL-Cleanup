@@ -5,6 +5,9 @@
 <style>
 /* Layout: sticky section bar; each section a panel of headline figures, one chart and its table. */
 .diagram { overflow-x: auto; max-width: 940px }
+.lb { display: inline-block; margin-left: .4em; padding: 0 .4em; border-radius: 4px; font-size: 11px; line-height: 16px;
+  white-space: nowrap; border: 1px solid currentColor; vertical-align: 1px }
+.lb-confirmed { color: var(--ok) } .lb-failed, .lb-missing { color: var(--limit) } .lb-unchecked { color: var(--ink-3); border-style: dashed }
 :root {
   --bg: #f7f7f5; --panel: #ffffff; --ink: #1b1d1c; --ink-2: #555a57; --ink-3: #7c817e; --line: #e2e4e1;
   --maroon: #500000; --current: #2a78d6; --departed: #eb6834; --limit: #9b1c1c; --ok: #2f6b3f; --warn: #8a5a00;
@@ -382,7 +385,18 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 // A person's name (full edition only, from Entra or the AGOL account) above their account or email.
 const ITEM_URL = "https://tamu.maps.arcgis.com/home/item.html?id=";
-const itemLink = (id, title) => id ? `<a href="${ITEM_URL}${encodeURIComponent(id)}" target="_blank" rel="noopener">${esc(title)}</a>` : esc(title);
+// Beside every item, its Lifeboat backup check (Dan, 7 December 2026): from the sweep's latest result for the item.
+const LB_FLAG = { confirmed: ["backed up", "Backup confirmed in the Lifeboat: every test passed"],
+  failed: ["backup failed", "In the Lifeboat, but a test failed: kept, never offered for deletion"],
+  missing: ["not in Lifeboat", "Not found in the Lifeboat: kept, never offered for deletion"] };
+const lbState = id => !D.lifeboat ? "" : ((D.lifeboat[id] || [])[0] || "unchecked");
+const lbFlag = id => {
+  const st = lbState(id); if (!st) return "";
+  const [label, about] = LB_FLAG[st] || ["not checked", "The Lifeboat sweep has not checked this item yet"];
+  const when = (D.lifeboat[id] || [])[1];
+  return ` <span class="lb lb-${st}" title="${esc(about + (when ? ` (checked ${when})` : ""))}">${label}</span>`;
+};
+const itemLink = (id, title) => id ? `<a href="${ITEM_URL}${encodeURIComponent(id)}" target="_blank" rel="noopener">${esc(title)}</a>${lbFlag(id)}` : esc(title);
 // who(id, none, dept): the person's name, account and links; under the name, their department or major unless the
 // table already shows it in its own column. Their last sign-in is a column of its own (signIn; Dan, 22 October 2026).
 const who = (id, none, dept = true, login = false) => {
@@ -870,7 +884,7 @@ async function apiData(path) {   // the site's answer, or null (opened as a file
   return viewCache[path];
 }
 function adopt(X) {   // the names, ArcGIS-login owners and people that came with an answer, for who()
-  if (X) for (const k of ["names", "accounts", "person_of", "person_n", "places"]) if (X[k]) D[k] = Object.assign(D[k] || {}, X[k]);
+  if (X) for (const k of ["names", "accounts", "person_of", "person_n", "places", "lifeboat"]) if (X[k]) D[k] = Object.assign(D[k] || {}, X[k]);
   return X;
 }
 async function viewData(name) { return adopt(await apiData(name)) || { ...D, source: "page" }; }
@@ -980,13 +994,15 @@ function selectionCsv() {
   const q = v => { const s = String(v ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const col = { created: 3, modified: 4, viewed: 5 }[X.date];
   const head = ["item_id", "title", "item_type", "owner", "owner_name", "owner_email", "unit", "department_or_major", "tier", "classification",
-    "projected_status", "supervisor", "created", "modified", "last_viewed", "feature_gb", "file_gb", "sharing", "period_by", "backup_year"];
+    "projected_status", "supervisor", "created", "modified", "last_viewed", "feature_gb", "file_gb", "sharing", "period_by", "backup_year",
+    "lifeboat_backup", "lifeboat_checked"];
   const lines = [`# PROPOSED, not approved for deletion. Made ${made.toISOString()} on the AGOL Cleanup site; period by date ${X.date}, ${X.from}-${X.to}${X.never ? " and never viewed" : ""}; tiers: ${tiers}.`,
     head.join(",")];
   for (const p of X.people) for (const x of p.items) if (SEL.chosen.has(x[0])) {
     const key = String(p.user).trim().toLowerCase().replace(/(@[^@\s]+?)_[a-z0-9]+$/, "$1");
     lines.push([x[0], x[1], x[2], p.user, (D.names || {})[key] || "", p.email, p.unit, p.sub_unit, p.tier, p.classification, p.projected, p.supervisor,
-      x[3], x[4], x[5], x[6], x[7], x[8], X.date, x[col] ? x[col].slice(0, 4) : "never viewed"].map(q).join(","));
+      x[3], x[4], x[5], x[6], x[7], x[8], X.date, x[col] ? x[col].slice(0, 4) : "never viewed",
+      lbState(x[0]) || "not checked", ((D.lifeboat || {})[x[0]] || [])[1] || ""].map(q).join(","));
   }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([lines.join("\r\n") + "\r\n"], { type: "text/csv" }));

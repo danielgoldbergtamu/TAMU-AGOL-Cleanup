@@ -138,7 +138,25 @@ def account(con, named, key):
     others = rows(con, "SELECT * FROM DASH_Account WHERE person = ? AND key <> ? ORDER BY feature_gb DESC, key", [a["person"], key]) if a["person"] else []
     return {"key": key, "account": {k: v for k, v in a.items() if k != "key"}, "items": items,
             "others": [[o["key"], {k: v for k, v in o.items() if k != "key"}] for o in others],
-            **lookups(con, [a["user"], a["supervisor"], *(o["user"] for o in others)])}
+            **lookups(con, [a["user"], a["supervisor"], *(o["user"] for o in others), *(x[0] for x in items)])}
+
+
+ITEM_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_LIFEBOAT = {"key": None, "flags": {}}
+
+
+def lifeboat_flags(con, ids):
+    """{item id: [state, date checked]} for the items among ids that the Lifeboat sweep has checked (Dan, 7 December
+    2026: a flag beside every item saying whether its backup is confirmed). state: confirmed (every test passed),
+    failed (in the Lifeboat, a test failed) or missing (not in the Lifeboat); an item not here is not checked yet.
+    LIFEBOAT_Latest (tools/publish_serving_db.py) is read whole once per published copy, and kept."""
+    if not has(con, "LIFEBOAT_Latest"):
+        return {}
+    key = con.execute("SELECT COUNT(*), MAX(checked_at) FROM LIFEBOAT_Latest").fetchone()
+    if key != _LIFEBOAT["key"]:
+        _LIFEBOAT["flags"] = {i: [s_, str(d)[:10]] for i, s_, d in con.execute("SELECT item_id, state, checked_at FROM LIFEBOAT_Latest").fetchall()}
+        _LIFEBOAT["key"] = key
+    return {i: _LIFEBOAT["flags"][i] for i in ids if i in _LIFEBOAT["flags"]}
 
 
 def lookups(con, ids):
@@ -147,6 +165,7 @@ def lookups(con, ids):
     # The tables are small (some 16,000 names), and passing thousands of keys into a query is far slower than
     # reading a table whole (16 s against 0.02 s for the history's 14,700), so they are read whole and picked here.
     ids = {norm(x) for x in ids if x}
+    item_ids = {x for x in ids if ITEM_ID_RE.match(x)}
     pick = lambda table, col: {k: v for k, v in con.execute(f"SELECT key, {col} FROM {table}").fetchall() if k in ids}
     person_of = {k: (p, n) for k, p, n in con.execute("SELECT key, person, accounts FROM DASH_PersonOf").fetchall() if k in ids}
     # each person's unit and department or major, shown under their name everywhere (Dan, 22 October 2026); for an
@@ -161,7 +180,7 @@ def lookups(con, ids):
             places[k] = [unit or "", sub or "", login or "", since or ""]   # and the last sign-in (Dan, 22 October 2026)
     return {"names": pick("DASH_Names", "name"), "accounts": pick("DASH_ArcgisLogins", "email"),
             "person_of": {k: p for k, (p, _) in person_of.items()}, "person_n": {p: n for p, n in person_of.values()},
-            "places": places}
+            "places": places, "lifeboat": lifeboat_flags(con, item_ids)}
 
 
 def lookups_in(con, text):
@@ -327,7 +346,8 @@ def selection(con, named, date="created", year_from=None, year_to=None, tiers=()
         p_["file_gb"] += fi or 0
     out["people"] = sorted(({**p_, "feature_gb": r(p_["feature_gb"]), "file_gb": r(p_["file_gb"])} for p_ in people.values()),
                            key=lambda p_: -(p_["feature_gb"] + p_["file_gb"]))
-    out.update(lookups(con, [p_["user"] for p_ in out["people"]] + [p_["supervisor"] for p_ in out["people"]]))
+    out.update(lookups(con, [p_["user"] for p_ in out["people"]] + [p_["supervisor"] for p_ in out["people"]]
+                       + [x[0] for p_ in out["people"] for x in p_["items"]]))
     return out
 
 
@@ -444,7 +464,8 @@ def backup(con, named):
     runs_ = rows(con, "SELECT run_id, \"at\", from_year, to_year, items, passed, seconds FROM LIFEBOAT_Runs ORDER BY \"at\" DESC LIMIT 1") if has(con, "LIFEBOAT_Runs") else []
     return {"edition": "full", "items": out, "coverage": sorted(coverage.values(), key=lambda v: v["year"]),
             "restored_years": {str(k): v for k, v in years.items()},
-            "last_run": {k: str(v) for k, v in runs_[0].items()} if runs_ else None, **lookups(con, people)}
+            "last_run": {k: str(v) for k, v in runs_[0].items()} if runs_ else None,
+            **lookups(con, list(people) + [c["item_id"] for c in checks] + [d for ds in deps.values() for d in ds])}
 
 
 STUDENT_FIELDS = ["username", "dir_classification", "dir_classification_name", "dir_affiliation", "dir_major", "dir_major_name",
