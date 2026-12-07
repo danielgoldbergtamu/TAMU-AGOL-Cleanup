@@ -13,6 +13,13 @@ maintainer reviews a specific set and approves it in writing, and only that set 
 
 - **The owner is no longer affiliated**: not in Entra, or in Entra with no current-affiliation group (cleanup
   status "not in Entra" or "no current affiliation"), on a fresh Entra lookup.
+
+  **How a person leaves Entra** (the maintainer, 7 December 2026). A student who separates without graduating moves
+  to former student (`Affiliation - affiliate:formerstudent@...`); one who graduates moves to alumni
+  (`Affiliation - affiliate:alumni@...`). Both still have a working email. Some months later they leave both groups
+  and are only an affiliate (`Affiliation - affiliate`, usually with `Affiliation - member`), and **an affiliate only
+  cannot be contacted**. Eventually they are removed from Entra altogether. So "no current affiliation" covers both
+  people who can still be emailed (former students, alumni) and people who cannot (affiliates only).
 - **The owner has been told, and the notice period is over**: delete status 1 (flagged, owner and supervisor
   emailed) for at least 30 days, then status 2. The supervisor notified is the most recent one ever recorded for
   the person (`HIST_Supervisors`; a blank never overwrites one). Students with no supervisor get no fallback
