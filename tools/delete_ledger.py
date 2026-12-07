@@ -14,15 +14,18 @@ They live in the Lifeboat check's database (data/lifeboat-check.duckdb, --db), s
 kubernetes-config's 16-send-lifeboat-check.ps1 hand them to the cluster with the check's results, and the site's
 "Removals done" page shows them. They name people and items: never in a repository or an email.
 
-THIS TOOL DELETES NOTHING. It records sets and dry runs. A live run is refused: the delete step is not built, and
-when it is, it runs only after the maintainer has written, in chat and in his own words, that he has reviewed that
-specific set and it is safe to run (CLAUDE.md, "Deleting"). Recording an approval quote here is a record of that
+new-set and dry-run delete nothing. `live` runs the set against ArcGIS Online (tools/delete_live.py,
+kubernetes-config#237), and only after the maintainer has written, in chat and in his own words, that he has reviewed
+that specific set and it is safe to run (CLAUDE.md, "Deleting"). Recording an approval quote here is a record of that
 approval, never a substitute for it.
 
     python tools/delete_ledger.py new-set --csv PROPOSED-deletions_....csv --reason-code test-delete \\
         --reason "First restore test: one item of each kind" --approved-by "Dan Goldberg" \\
         --approved-on 2026-12-08 --approval-quote "<his words in chat>"
     python tools/delete_ledger.py dry-run --set <set id> --csv PROPOSED-deletions_....csv
+    python tools/delete_ledger.py dry-run --set <set id> --csv PROPOSED-deletions_....csv --serve agol-serve.duckdb
+    python tools/delete_ledger.py live --set <set id> --csv PROPOSED-deletions_....csv --serve agol-serve.duckdb \\
+        --confirm <set id>          # ONLY on the maintainer's go-ahead in chat for this set and this run
     python tools/delete_ledger.py list
 """
 import argparse
@@ -132,9 +135,11 @@ def plan(kind, row, protected):
         return row.get("key", user), "", user, "account", state, "would skip", "protected account"
     if items and backed < items:
         return row.get("key", user), "", user, "account", state, "would skip", "not every item is confirmed in the Lifeboat"
-    if not items and num(row.get("groups_owned")):
-        return row.get("key", user), "", user, "account", state, "would skip", "owns groups"
-    return row.get("key", user), "", user, "account", state, "would delete", "every item confirmed in the Lifeboat" if items else "no items and no groups (rule 3)"
+    groups = int(num(row.get("groups_owned")))
+    why = "every item confirmed in the Lifeboat" if items else "no items" + ("" if groups else " and no groups (rule 3)")
+    if groups:   # the live run deletes them first, each only if it is in the Lifeboat; otherwise it keeps the account
+        why += f"; owns {groups} group{'s' if groups != 1 else ''}, deleted first if each is in the Lifeboat"
+    return row.get("key", user), "", user, "account", state, "would delete", why
 
 
 def dry_run(args):
@@ -148,19 +153,59 @@ def dry_run(args):
         protected = db.protected_accounts()
         now = datetime.datetime.now()
         run_id = f"{now:%Y%m%d-%H%M%S}-dry-run"
+        import delete_live
+        delete_live.ensure_columns(con)
+        paths = path_of(kind, rows, args.serve, con, now.date()) if args.serve else {}
         out = []
         for r_ in rows:
             tid, title, owner, typ, state, action, why = plan(kind, r_, protected)
+            path, note, notice_over = paths.get((owner or "").strip().lower(), ("", "", True))
+            has_items = kind == "items" or num(r_.get("lb_items")) > 0
+            if action == "would delete" and path == "normal" and not notice_over:
+                action, why = "would skip", f"the 30-day notice is not over (normal path: {note})"
+            elif action == "would delete" and path == "normal" and has_items:
+                action, why = "would make private", f"{why}; normal path, deleted a week later ({note})"
+            elif action == "would delete" and path == "normal":
+                why += f"; normal path ({note})"
+            elif action == "would delete" and path == "unreachable":
+                why += "; unreachable owner: no week, no notice"
             out.append([args.set, run_id, "dry-run", kind[:-1], tid, title, owner, typ, num(r_.get("feature_gb")), num(r_.get("file_gb")),
-                        state, action, "not run (dry run)", why, now])
-        con.executemany("INSERT INTO DELETE_Action VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", out)
-    would = sum(1 for o in out if o[11] == "would delete")
-    print(f"Dry run {run_id} of set {args.set}: {would} would be deleted, {len(out) - would} skipped. Nothing was deleted.")
+                        state, action, "not run (dry run)", why, now, path, None])
+        con.executemany(f"INSERT INTO DELETE_Action ({', '.join(delete_live.ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(delete_live.ACTION_COLUMNS))})", out)
+    would = sum(1 for o in out if o[11] in ("would delete", "would make private"))
+    print(f"Dry run {run_id} of set {args.set}: {sum(1 for o in out if o[11] == 'would delete')} would be deleted now, "
+          f"{sum(1 for o in out if o[11] == 'would make private')} made private first, {len(out) - would} skipped. Nothing was deleted.")
+
+
+def path_of(kind, rows, serve, con, today):
+    """{owner (lower): (path, why not unreachable, 30-day notice over)} from the site's database and the newest Lifeboat account checks (the live run
+    decides again from ArcGIS Online and a fresh recheck)."""
+    import delete_live
+    facts = delete_live.Facts(serve)
+    complete = {}
+    if con.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'LIFEBOAT_AccountCheck'").fetchone():
+        complete = {a.lower(): c for a, c in con.execute("SELECT account, complete FROM LIFEBOAT_AccountCheck "
+                                                         "QUALIFY ROW_NUMBER() OVER (PARTITION BY lower(account) ORDER BY verified_at DESC) = 1").fetchall()}
+    owners = {(r.get("owner") if kind == "items" else r.get("user") or r.get("key") or "").strip().lower() for r in rows}
+    owned = {}
+    for i, w in facts.item_owner.items():
+        owned.setdefault((w or "").lower(), []).append(i)
+    out = {}
+    for o in owners:
+        ok, why = delete_live.unreachable(o, facts, today, account_complete=complete.get(o))
+        if ok:
+            mine = owned.get(o, [])
+            deps = delete_live.current_dependents(mine, facts.item_groups, facts, deleting=mine)
+            if deps:
+                ok, why = False, ["someone current depends on it"]
+        out[o] = ("unreachable", "", True) if ok else ("normal", "; ".join(why), facts.account(o).get("status") == delete_live.NOTICE_OVER)
+    return out
 
 
 def live(args):
-    raise SystemExit("Live deletes are not built. Nothing was deleted. A live run needs the maintainer's written approval "
-                     "of this specific set in chat (CLAUDE.md, Deleting).")
+    """Runs the set against ArcGIS Online. Only on the maintainer's go-ahead in chat for this set and run."""
+    import delete_live
+    delete_live.run(args.set, args.csv, args.db, args.serve, args.confirm, cap=args.cap, limit=args.limit, permanent=args.permanent)
 
 
 def list_sets(args):
@@ -186,8 +231,15 @@ def main(argv=None):
     d = sub.add_parser("dry-run", help="record what a run of the set would do (deletes nothing)")
     d.add_argument("--set", required=True)
     d.add_argument("--csv", required=True)
-    l_ = sub.add_parser("live", help="refused: the delete step is not built")
-    l_.add_argument("--set")
+    d.add_argument("--serve", help="a copy of the site's database: also show which path each owner takes")
+    l_ = sub.add_parser("live", help="run the set against ArcGIS Online: ONLY on the maintainer's go-ahead in chat")
+    l_.add_argument("--set", required=True)
+    l_.add_argument("--csv", required=True)
+    l_.add_argument("--serve", required=True, help="today's copy of the site's database (agol-serve.duckdb)")
+    l_.add_argument("--confirm", required=True, help="the set id again")
+    l_.add_argument("--cap", type=int, default=200, help="most changes (made private, deleted) in this run")
+    l_.add_argument("--limit", type=int, help="only the first N rows of the set (the restore test: 1)")
+    l_.add_argument("--permanent", action="store_true", help="delete permanently instead of to the recycle bin")
     sub.add_parser("list", help="the recorded sets")
     args = ap.parse_args(argv)
     {"new-set": new_set, "dry-run": dry_run, "live": live, "list": list_sets}[args.cmd](args)

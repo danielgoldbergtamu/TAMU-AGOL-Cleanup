@@ -61,6 +61,19 @@ These come from the project's experience and are not optional:
    does not carry over to the next.
 6. **Snapshots go stale.** Re-derive candidates from a fresh export before any live run.
 
+**How a set is run** (`tools/delete_live.py`, kubernetes-config#237; built 7 December 2026, not yet run). On the
+maintainer's workstation only, never from the cluster or the pipeline:
+
+1. The site's Delete batch page downloads the set file; `delete_ledger.py new-set` records it with its reason and approval.
+2. `tools/fetch_site_db.py` copies today's site database (verified by SHA-256).
+3. `delete_ledger.py dry-run --serve <copy>` records what would happen, and which path each owner takes.
+4. **Only after the maintainer's go-ahead in chat for this set and this run:**
+   `delete_ledger.py live --set <id> --csv <file> --serve <copy> --confirm <id>`. It refuses without today's dry
+   run, a site database from today's Entra lookup, or the set id repeated. It rechecks the Lifeboat for every owner
+   in the set, reads each item again, and signs in with the ArcGIS Pro sign-in. Items go to the recycle bin unless
+   `--permanent`; at most `--cap` (200) changes; `--limit 1` for the restore test. Normal-path items are made private
+   in the first run and deleted by a run at least 7 days later.
+
 ## Supervisors are captured while they still can be
 
 **Before a departed person's content is removed, their supervisor is the one told to collect
