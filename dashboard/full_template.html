@@ -1009,7 +1009,7 @@ async function backupEvidence(id) {
     ${E.files ? `<h4>File</h4><p>${esc(E.files.agol_bytes)} bytes in ArcGIS Online, ${esc(E.files.lifeboat_bytes)} bytes in the Lifeboat</p>` : ""}
     <h4>Groups it is shared with</h4>${tbl([["ArcGIS Online", r => link(r.agol_url, r.title || r.agol_id)], ["Members", r => esc(r.members)], ["Lifeboat group", r => link(r.lifeboat_url, r.lifeboat_title || r.lifeboat_id)],
       ["Lifeboat members", r => esc(r.lifeboat_members)], ["Copy shared with it", r => r.copy_shared_with_it ? "yes" : "<b>no</b>"]], E.groups)}
-    <h4>Dependencies</h4>${tbl([["Item", r => link(r.agol_url, r.id)], ["This organization's", r => r.this_organization ? "yes" : "no (Esri)"], ["In the Lifeboat", r => r.in_lifeboat ? link(r.lifeboat_url, "yes") : r.this_organization ? "<b>no</b>" : "not needed"]], E.dependencies)}
+    <h4>Dependencies</h4>${tbl([["Item", r => link(r.agol_url, r.id)], ["This organization's", r => r.this_organization ? "yes" : "no (outside this organization)"], ["In the Lifeboat", r => r.in_lifeboat ? link(r.lifeboat_url, "yes") : r.this_organization ? "<b>no</b>" : "not needed"]], E.dependencies)}
     <p><a href="#" id="bk-ev-json">Download this evidence (JSON)</a></p>`;
   $("#bk-ev-json").onclick = e => { e.preventDefault(); const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(X, null, 2)], { type: "application/json" })); a.download = `evidence_${id}.json`; a.click(); };
