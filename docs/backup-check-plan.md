@@ -201,3 +201,37 @@ writing before anything is deleted (`CLAUDE.md`, "Deleting").
    maintainer restores it from the Lifeboat to ArcGIS Online and checks it works. No other delete is proposed until
    that restore has worked.
 4. The remaining years, then the delete gate (step 9) before any delete script exists.
+
+## Checking every year: a scheduled sweep and a tracker (planned 7 December 2026)
+
+The maintainer asked (7 December 2026) for a scheduled job that works slowly through every layer in ArcGIS Online,
+checks that it has a complete Lifeboat copy, and keeps track of how far it has got, so that a removal candidate is
+always someone who has left Texas A&M **and** whose data are backed up and recoverable, with their users, groups and
+dependencies. The removal rules, all in one place, are in [removal-criteria.md](removal-criteria.md).
+
+**The sweep.** A scheduled run of `tools/lifeboat_check.py` that each night checks a batch of items and stops at
+the end of its time window:
+
+- order: items of the restored years first (oldest year first), then the other backed-up years (their results are
+  recorded but never offered for deletion until the year is on the reviewed list);
+- each night it takes items **never checked**, then items **changed** since their last check (either copy's modified
+  time, or a new check version), then the oldest results; nothing passing is re-read without a reason;
+- each item's dependencies and the items that use it are checked in the same batch, so "used by" fills in as the
+  sweep goes;
+- it only reads both portals (the read-only checks run first, as now), and hands its results over through the
+  Lifeboat inbox (`16-send-lifeboat-check.ps1`), so the next daily run records them.
+
+At the pilot's speed (106 items in about 2.5 minutes, about 1.4 s an item), the some 150,000 items take about 60
+hours of checking: about two weeks of 4-hour nights. Later nights are short: only changed items.
+
+**The tracker.** A table of the sweep's progress (`LIFEBOAT_Coverage`, one row per creation year per night): items
+in ArcGIS Online, checked, passed, failed by reason, not in the Lifeboat, not yet checked, and whether the year is
+on the restored list. The Backup check page gets a progress table by year from it, and the overview a tile:
+"backed up and checked: N of M items". Not yet backed up (2018 onward had barely started on 8 November 2026) shows
+as "not in the Lifeboat", which is the list of what still needs backing up.
+
+**Where it runs.** On the maintainer's workstation (Windows Task Scheduler), where the check runs now, unless the
+cluster can reach the Lifeboat; that is to be tested first, as a cluster CronJob needs nobody's machine to be on.
+
+**Done when** every item of a restored year has a current result, and the tracker shows, per year, how many are
+candidates (owner gone, nobody current uses it, backup passed).

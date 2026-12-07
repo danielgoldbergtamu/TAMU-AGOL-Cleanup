@@ -1,0 +1,68 @@
+# When an item may be removed from ArcGIS Online
+
+The maintainer's checklist, so the rules do not have to be remembered (asked for 7 December 2026). It gathers
+rules decided between October and December 2026; where each one came from is in brackets. The details of the backup
+check are in [backup-check-plan.md](backup-check-plan.md), and the delete rules in [`../CLAUDE.md`](../CLAUDE.md),
+"Deleting".
+
+An item is a **candidate for removal** only when **every** line below holds. Being a candidate deletes nothing: the
+maintainer reviews a specific set and approves it in writing, and only that set is run (the hard rule, 3 October
+2026).
+
+## 1. The person has left Texas A&M
+
+- **The owner is no longer affiliated**: not in Entra, or in Entra with no current-affiliation group (cleanup
+  status "not in Entra" or "no current affiliation"), on a fresh Entra lookup.
+- **The owner has been told, and the notice period is over**: delete status 1 (flagged, owner and supervisor
+  emailed) for at least 30 days, then status 2. The supervisor notified is the most recent one ever recorded for
+  the person (`HIST_Supervisors`; a blank never overwrites one). Students with no supervisor get no fallback
+  contact (2 October 2026).
+- **The account is not protected**: not an administrator, the operator, or on the protected list
+  (`protected_accounts.csv` in the private repository), and has no override.
+- **An ArcGIS login (not a NetID) counts as its owner's**: it is kept while its recorded owner is current
+  (`account_owners.csv`).
+
+## 2. Nobody current still uses the item
+
+- **Nobody current can use it** (8 November 2026): it is not shared with the organization or the public, and no
+  group it is shared with has a current member. A course group's instructor counts like anyone else.
+- **Nothing kept depends on it**: every map, app, view, survey or site that uses it is itself a candidate, or is
+  backed up and points at the Lifeboat copy.
+- Warnings shown for the maintainer to weigh, not automatic: public layers that may be embedded elsewhere, recent
+  edits to the data by other people, field and mobile use (Survey123, Field Maps, offline areas, sync), delete
+  protection, authoritative or deprecated status, organization settings that point at the item.
+- **Not used**: last viewed and view counts (bots read almost every layer daily); research or records checks
+  (users were told not to keep research data in ArcGIS Online).
+
+## 3. A complete backup is in the Lifeboat, and can be recovered
+
+The Lifeboat (the on-premises ArcGIS Enterprise portal) holds a copy that passes **every** test of the latest
+check (`tools/lifeboat_check.py`):
+
+- **the item itself**: matched by its original item id, same type, same layers, tables and fields, same feature
+  and attachment counts (or file size), and not changed in ArcGIS Online since the copy was made;
+- **its owner**: the owner's account exists in the Lifeboat and owns the copy;
+- **its sharing, groups and their users**: the same sharing level, every group it is shared with exists in the
+  Lifeboat with its members, and the copy is shared with each;
+- **what it depends on**: every item it uses is in the Lifeboat, and the copy points at those copies, never back
+  at ArcGIS Online;
+- **what depends on it**: every item in ArcGIS Online that uses it is checked too (and kept or a candidate);
+- **usable**: the copy answers a query and its first features read the same.
+
+And, around the check:
+
+- **its creation year is on the reviewed list of restored years** (`lifeboat_restored_years.csv`, private
+  repository); a year counts as restored only when the maintainer says so (8 November 2026);
+- **a failed check keeps the item** until a later check passes (the six pilot failures, 9 November 2026);
+- **a recovery has been proven**: before the first set is deleted, one item is deleted and restored from the
+  Lifeboat to ArcGIS Online, and the maintainer checks that it works (8 November 2026).
+
+## 4. How it is run
+
+- Candidates are re-derived from a fresh export before any live run; snapshots go stale.
+- Deprecate first: the item is made private and kept in its maps and groups for a week.
+- Every delete run has a dry run first and a results file naming every item and what happened to it.
+- After a delete, the next run confirms the item is gone from ArcGIS Online and still in the Lifeboat.
+
+**The one exception**: an account with no items and no groups has nothing to back up and can be removed without
+the Lifeboat check, after a fresh snapshot (section 1 still applies).
