@@ -945,6 +945,11 @@ function batchCsv(kind, rows) {
 }
 function batchView() {
   const b = batchGet();
+  // The badge beside each item reads D.lifeboat, which holds only the items of views fetched in this visit; the batch
+  // is drawn from this browser's copy, so its rows' own record of the check fills the gaps (an item that passed showed
+  // "not checked", 7 December 2026).
+  for (const r of Object.values(b.items)) if (["confirmed", "failed", "missing"].includes(r.lifeboat_backup) && ["", "unchecked"].includes(lbState(r.item_id)))
+    (D.lifeboat = D.lifeboat || {})[r.item_id] = [r.lifeboat_backup, String(r.lifeboat_checked || "").slice(0, 10), ""];
   for (const kind of ["items", "accounts"]) {
     const rows = Object.values(b[kind]), sum = k => rows.reduce((a, r) => a + (+r[k] || 0), 0);
     const box = $(`#batch-${kind}-sum`);
