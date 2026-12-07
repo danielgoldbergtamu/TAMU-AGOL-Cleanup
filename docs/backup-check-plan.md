@@ -236,7 +236,22 @@ cluster can reach the Lifeboat; that is to be tested first, as a cluster CronJob
 **Done when** every item of a restored year has a current result, and the tracker shows, per year, how many are
 candidates (owner gone, nobody current uses it, backup passed).
 
-**Decided (7 December 2026):**
+**Decided (7 December 2026), after the maintainer said the Lifeboat is a read-only store (nothing is used from it;
+anything needed is restored to ArcGIS Online and used there):**
+
+- **Restore test (order of work, step 3): one item of each kind**, a hosted layer with a view, a web map that uses it,
+  an app or dashboard, and a file item, each deleted, restored to ArcGIS Online and checked there with its
+  dependencies, before the first set.
+- **The dependency test stays as it is**: "nothing in lifeboat should point at AGOL. If it does, it means the backup
+  did not work properly."
+- **Groups**: each group and its owner must be in the Lifeboat and the copy shared with it; members without a Lifeboat
+  account are a warning only, as the members to restore are recorded from ArcGIS Online (`AGOL_Group`). CHECK_VERSION 9.
+- **Step 7 (the person's spot check) becomes restore tests**: a small sample of each restored year is restored to
+  ArcGIS Online and checked there, instead of being opened in the Lifeboat.
+- **A final check before every delete run**: each approved item is checked again just before it is deleted, and any
+  that no longer passes is dropped (sharing, group and dependency changes do not change an item's modified date).
+
+**Decided (7 December 2026), earlier that day:**
 
 - **It runs on the cluster.** Tested that day from a pod: the Lifeboat's address answers HTTPS with a trusted
   certificate, but the cluster's DNS does not know its name (an internal campus name). The check therefore maps the

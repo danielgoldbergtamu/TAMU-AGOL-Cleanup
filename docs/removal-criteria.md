@@ -43,9 +43,12 @@ check (`tools/lifeboat_check.py`):
   and attachment counts (or file size), and not changed in ArcGIS Online since the copy was made;
 - **its owner**: the owner's account exists in the Lifeboat and owns the copy;
 - **its sharing, groups and their users**: the same sharing level, every group it is shared with exists in the
-  Lifeboat with its members, and the copy is shared with each;
+  Lifeboat with its owner, and the copy is shared with each. The groups' members are recorded from ArcGIS Online, so
+  they can be put back after a restore; a member without a Lifeboat account is a note, not a failure (7 December
+  2026: nobody uses the Lifeboat itself);
 - **what it depends on**: every item it uses is in the Lifeboat, and the copy points at those copies, never back
-  at ArcGIS Online;
+  at ArcGIS Online: a copy that points at ArcGIS Online means the backup did not work properly (the maintainer,
+  7 December 2026);
 - **what depends on it**: every item in ArcGIS Online that uses it is checked too (and kept or a candidate);
 - **usable**: the copy answers a query and its first features read the same.
 
@@ -54,12 +57,18 @@ And, around the check:
 - **its creation year is on the reviewed list of restored years** (`lifeboat_restored_years.csv`, private
   repository); a year counts as restored only when the maintainer says so (8 November 2026);
 - **a failed check keeps the item** until a later check passes (the six pilot failures, 9 November 2026);
-- **a recovery has been proven**: before the first set is deleted, one item is deleted and restored from the
-  Lifeboat to ArcGIS Online, and the maintainer checks that it works (8 November 2026).
+- **a recovery has been proven**: the Lifeboat is a read-only store; nothing is used from it, and anything needed
+  is restored to ArcGIS Online and used there. So before the first set is deleted, one item **of each kind** (a hosted
+  layer with a view, a web map that uses it, an app or dashboard, and a file item) is deleted, restored from the
+  Lifeboat to ArcGIS Online, and checked by the maintainer to work there with its dependencies (8 November 2026; each
+  kind, 7 December 2026). Each restored year is also sampled the same way (below).
 
 ## 4. How it is run
 
 - Candidates are re-derived from a fresh export before any live run; snapshots go stale.
+- **Every approved item is checked again right before the delete run**, and any that no longer passes is dropped
+  from the run (7 December 2026): a new share, a group's members changing or a new map using it do not change the
+  item's modified date, so the sweep may not have seen them.
 - Deprecate first: the item is made private and kept in its maps and groups for a week.
 - Every delete run has a dry run first and a results file naming every item and what happened to it.
 - After a delete, the next run confirms the item is gone from ArcGIS Online and still in the Lifeboat.

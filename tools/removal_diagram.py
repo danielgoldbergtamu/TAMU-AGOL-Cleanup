@@ -34,16 +34,16 @@ FLOW = [
     ("human", "Gate 4: year restored to the Lifeboat?", "Only years the maintainer has confirmed restored (now 2010 to 2013).",
      ("wait", "Waits", "Until the maintainer confirms that year.")),
     ("gate", "Gate 5: complete backup in the Lifeboat?", "Same item, layers, fields and feature counts; its owner; its "
-     "sharing, groups and their members; what it uses and what uses it; usable; unchanged since the copy.",
+     "sharing, groups and their owners; what it uses (never pointing back at ArcGIS Online) and what uses it; usable; unchanged since the copy.",
      ("keep", "Backup failed", "Kept until a new check passes.")),
     ("gate", "Gate 6: nobody current uses it?", "Not shared with the organization or the public, no group with a current "
      "member, nothing kept depends on it.", ("keep", "In use", "Kept.")),
     ("candidate", "Candidate for removal", "Listed on the Backup check page with everything the decision weighs.", None),
     ("human", "Gate 7: the maintainer approves this set in writing", "Reviewed item by item; the approval covers that one set. "
-     "Before the first set: one delete-and-restore test.", ("keep", "Not approved", "Kept.")),
+     "Before the first set: one item of each kind deleted, restored to ArcGIS Online and checked.", ("keep", "Not approved", "Kept.")),
     ("step", "5. Made private for a week", "Kept in its maps and groups, so anyone who depends on it can say so.", None),
-    ("human", "Gate 8: no objection, and a fresh export agrees?", "Candidates are worked out again from a new snapshot "
-     "before the run.", ("keep", "Objection or changed", "Kept, and reviewed again.")),
+    ("human", "Gate 8: no objection, and a fresh export agrees?", "Candidates are worked out again from a new snapshot, "
+     "and each item's backup and users are checked again just before it is deleted.", ("keep", "Objection or changed", "Kept, and reviewed again.")),
     ("step", "6. Delete run", "A dry run first, the protected list, and a results file naming every item.", None),
     ("done", "7. Confirmed", "The next run checks each item is gone from ArcGIS Online (recycle bin) and still in the Lifeboat.", None),
 ]

@@ -8,13 +8,16 @@ For each ArcGIS Online item created in the chosen years, it checks the Lifeboat 
   type         same item type
   owner        same owner, and that account exists in the Lifeboat
   sharing      same sharing level (private, organization, public)
-  groups       every group it is shared with exists in the Lifeboat (by id, else title and owner), the copy is
-               shared with it, and none of the group's members is missing in the Lifeboat
+  groups       every group it is shared with exists in the Lifeboat (by id, else title and owner), its owner has a
+               Lifeboat account, and the copy is shared with it. Members without a Lifeboat account are a warning,
+               not a failure (decided 7 December 2026: nobody uses the Lifeboat; anything needed is restored to
+               ArcGIS Online, and the members to restore are recorded from ArcGIS Online in AGOL_Group)
   structure    feature services: same layers and tables, fields (name and type), geometry type, spatial reference
   counts       feature services: same number of features and of attachments in every layer and table
   files        file items: same size
   dependencies every item id its definition refers to is in the Lifeboat, and no URL in the copy points at
-               ArcGIS Online
+               ArcGIS Online (kept as a failure, 7 December 2026: "nothing in lifeboat should point at AGOL. If it
+               does, it means the backup did not work properly")
   usable       feature services: the first features (by object id) read from the copy equal the original's
   unchanged    the original was not modified after the copy was made
 Each item also gets warnings for the review page: public, delete protection, content status, sync, and use by
@@ -58,7 +61,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
-CHECK_VERSION = 8   # 8: the Lifeboat list read past 10,000 items (7 Dec 2026). Raise when a test changes, so every item is checked again
+CHECK_VERSION = 9   # 9: group members a note, group owner required; 8: the Lifeboat list read past 10,000 items (7 Dec 2026). Raise when a test changes, so every item is checked again
 TESTS = ["found", "type", "owner", "sharing", "groups", "structure", "counts", "files", "dependencies", "usable", "unchanged"]
 FILE_TYPES = {"PDF", "Shapefile", "File Geodatabase", "CSV", "Microsoft Excel", "Microsoft Word", "Microsoft Powerpoint",
               "Image", "KML", "GeoJson", "Service Definition", "Mobile Map Package", "Map Package", "Layer Package",
@@ -263,10 +266,12 @@ def compare(a, l, a_groups, lb_group, lb_by_key, lb_items, lb_user, ours):
             continue
         if lid not in l["groups"]:
             bad.append(f"group {name}: the copy is not shared with it")
+        if ag and ag.get("owner") and not lb_user(ag["owner"]):
+            bad.append(f"group {name}: its owner has no Lifeboat account")
         if ag and isinstance(ag.get("members"), list) and isinstance(lg, list):
             missing = set(ag["members"]) - set(lg)
-            if missing:
-                bad.append(f"group {name}: {len(missing)} of {len(ag['members'])} members missing in the Lifeboat")
+            if missing:   # a note only (7 December 2026): the members are recorded from ArcGIS Online for a restore
+                w.append(f"group {name}: {len(missing)} of {len(ag['members'])} members have no Lifeboat account (recorded from ArcGIS Online)")
     t["groups"] = not bad
     if bad:
         d["groups"] = bad
