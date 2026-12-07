@@ -286,6 +286,43 @@ def main():
         raise AssertionError("not refused")
     except SystemExit as e:
         assert "lists accounts" in str(e)
+    # make-private at scale (kubernetes-config#239, 2A): only items the item report shows shared, batches that carry on
+    # where the last stopped, and undo of every run of the set
+    c = duckdb.connect(serve)
+    c.execute('CREATE TABLE OrganizationItems_2026_12_07 ("Owner" VARCHAR, "Item ID" VARCHAR, "Share Level" VARCHAR, "In Recycle Bin" VARCHAR)')
+    c.execute("INSERT INTO OrganizationItems_2026_12_07 VALUES ('gone_tamu', 's1', 'public', 'No'), ('gone_tamu', 's2', 'org', 'No'), "
+              "('gone_tamu', 's4', 'private', 'No'), ('empty_tamu', 'e1', 'public', 'No'), ('empty_tamu', 'e2', 'public', 'Yes')")
+    c.close()
+    fake6 = Fake({"s1": item("gone_tamu", "public", groups=["g1"]), "s2": item("gone_tamu", "org"), "s3": item("gone_tamu", "public"),
+                  "s4": item("gone_tamu", "private"), "e1": item("empty_tamu", "public")},
+                 {"gone_tamu": user("gone_tamu", "gone@tamu.edu"), "empty_tamu": user("empty_tamu", "empty@tamu.edu"),  # made-up addresses: leak-check: allow
+                  "gone_gmail": user("gone_gmail", "gone@gmail.com")})  # made-up addresses: leak-check: allow
+    sid, path = new_set(tmp, ledger, "big.csv", "key,user", ["gone_tamu,gone_tamu", "empty_tamu,empty_tamu", "gone_gmail,gone_gmail"],
+                        operation="make-private")
+    r = results(delete_live.run_op(sid, path, ledger, serve, sid, "make-private", agol=fake6, now=NOW, protected=no_protected, out_dir=tmp, cap=2))
+    assert r[("s1", "live")][0] == "made private" and r[("s2", "live")][0] == "made private"
+    assert ("e1", "live") not in r and fake6.items["e1"]["access"] == "public", "stopped at the cap"
+    assert ("s3", "live") not in r and ("s4", "live") not in r, "only items the report shows shared are read"
+    fake6.log.clear()
+    r = results(delete_live.run_op(sid, path, ledger, serve, sid, "make-private", agol=fake6, now=NOW + datetime.timedelta(minutes=1),
+                                   protected=no_protected, out_dir=tmp, cap=2))
+    assert ("s1", "live") not in r and ("s2", "live") not in r and fake6.log == [("private", "e1")], "done items are skipped, not read"
+    assert r[("gone_gmail", "live")][0] == "unchanged" and "nothing shared" in r[("gone_gmail", "live")][2]
+    r = results(delete_live.run_op(sid, path, ledger, serve, sid, "make-private", agol=fake6, now=NOW + datetime.timedelta(minutes=2),
+                                   protected=no_protected, out_dir=tmp, read_all=True))
+    assert r[("s3", "live")][0] == "made private" and r[("s4", "live")][0] == "unchanged" and ("s1", "live") not in r
+    real = (delete_live.ArcGIS, delete_live.db.agol_gis)
+    delete_live.ArcGIS, delete_live.db.agol_gis = (lambda gis: fake6), (lambda **k: None)
+    try:
+        delete_ledger.main(["--db", ledger, "undo", "--set", sid, "--all-runs", "--confirm", sid])
+    finally:
+        delete_live.ArcGIS, delete_live.db.agol_gis = real
+    assert [fake6.items[i]["access"] for i in ("s1", "s2", "s3", "s4", "e1")] == ["public", "org", "public", "private", "public"]
+    assert fake6.items["s1"]["groups"] == ["g1"]
+    fake6.log.clear()
+    delete_live.run_op(sid, path, ledger, serve, sid, "make-private", agol=fake6, now=NOW + datetime.timedelta(minutes=5),
+                       protected=no_protected, out_dir=tmp)
+    assert sorted(x[1] for x in fake6.log) == ["e1", "s1", "s2"], "after an undo, the set can be run again"
     # overrides (kubernetes-config#241, 1A 2A): a current owner's item deleted at once only with all three; a failed
     # recheck never; each override recorded on the row
     serve_today(TODAY)

@@ -33,6 +33,7 @@ import csv
 import datetime
 import json
 import os
+import re
 import sys
 
 import duckdb
@@ -90,6 +91,18 @@ class Facts:
             for gid, members in con.execute("SELECT group_id, members FROM AGOL_Group "
                                             "QUALIFY ROW_NUMBER() OVER (PARTITION BY group_id ORDER BY read_at DESC) = 1").fetchall():
                 self.group_members[gid] = json.loads(members or "null") or []
+        # The newest item report: which items each account has shared with the organization or the public. A make-private
+        # or disable set reads only these from ArcGIS Online, not every item (kubernetes-config#239, scale-up); None
+        # when the copy has no item report, and then every item is read.
+        self.shared_items, self.item_report = None, None
+        reports = sorted(t for t in tabs if re.fullmatch(r"OrganizationItems_\d{4}_\d{2}_\d{2}", t))
+        if reports:
+            self.item_report = reports[-1]
+            self.shared_items = {}
+            for owner, iid in con.execute(f'''SELECT "Owner", "Item ID" FROM "{self.item_report}"
+                                             WHERE "Share Level" IN ('org', 'public') AND COALESCE("In Recycle Bin", 'No') <> 'Yes'
+                                             ORDER BY "Owner", "Item ID"''').fetchall():
+                self.shared_items.setdefault(norm(owner), []).append(iid)
         self.lookup_day = None
         if "_meta" in tabs:
             stamps = [v.rsplit(" at ", 1)[-1] for (v,) in con.execute("SELECT value FROM _meta WHERE key LIKE 'entra_ingested:%'").fetchall()]
@@ -535,20 +548,34 @@ def latest_account_checks(ledger_db):
 
 
 def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, now=None, cap=DEFAULT_CAP, limit=None,
-           protected=None, out_dir=None):
-    """Runs a make-private or disable set. disable also makes the account's content private first (4A)."""
+           protected=None, out_dir=None, read_all=False):
+    """Runs a make-private or disable set. disable also makes the account's content private first (4A).
+
+    Built to be run again and again on a large set (kubernetes-config#239, scale-up): each run skips what an earlier run
+    of the set already did (and has not been undone), stops at --cap changes, and the next run carries on from there. For an
+    accounts set it reads from ArcGIS Online only the items the newest item report in the site's database shows shared
+    with the organization or the public (read_all reads every item instead); each is read again before it is changed."""
+    from delete_ledger import connect
     now = now or datetime.datetime.now()
     kind, rows, facts = preflight(set_id, csv_path, ledger_db, serve, confirm, now.date(), (operation,))
     protected = db.protected_accounts if protected is None else protected
     if kind == "items" and operation == "disable":
         refuse("a disable set lists accounts, not items.")
     rows = rows[:limit] if limit else rows
+    with connect(ledger_db) as con:
+        done = {t for t, r in con.execute(
+            """SELECT target_id, result FROM DELETE_Action WHERE set_id = ? AND phase IN ('live', 'undo')
+               AND result IN ('made private', 'disabled', 'shared again', 'enabled')
+               QUALIFY ROW_NUMBER() OVER (PARTITION BY target_id ORDER BY acted_at DESC) = 1""", [set_id]).fetchall()
+                if r in ("made private", "disabled")}
     agol = agol or ArcGIS(db.agol_gis(personal=True))
     run_id = f"{now:%Y%m%d-%H%M%S}-{operation}"
     out_dir = out_dir or os.path.join(db.reports_dir(), "runs", run_id)
     os.makedirs(out_dir, exist_ok=True)
     checks = latest_account_checks(ledger_db)
-    out, changes = [], [0]
+    out, changes, full, earlier = [], [0], [False], [0]
+    from_report = kind == "accounts" and not read_all and facts.shared_items is not None
+    source = f"the item report {facts.item_report}" if from_report else "ArcGIS Online (every item)"
 
     def record(kind_, tid, title, owner, typ, action, result, message, path="", ev=None, before=None):
         out.append({"set_id": set_id, "run_id": run_id, "phase": "live", "target_kind": kind_, "target_id": tid, "title": title,
@@ -558,6 +585,7 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
 
     def allowed():
         if changes[0] >= cap:
+            full[0] = True
             return False
         changes[0] += 1
         return True
@@ -569,6 +597,11 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
         if kind == "items":
             a["items"].append(r["item_id"])
     for k, a in accounts.items():
+        if full[0]:
+            break
+        if operation == "disable" and a["name"] in done:   # disabled by an earlier run, its content made private before it
+            earlier[0] += 1
+            continue
         ok_, ev = checks.get(k, (None, None))
         path = "unreachable" if unreachable(a["name"], facts, now.date(), account_complete=ok_)[0] else "normal"
         if k in protected() or (facts.account(k).get("protected") or "").strip() not in ("", "None", "false", "False"):
@@ -577,11 +610,20 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
         if facts.current(k):
             record("account", a["name"], "", a["name"], "account", "none", "skipped", "current on today's Entra lookup", path, ev)
             continue
+        ids = a["items"] if a["items"] is not None else (facts.shared_items.get(k, []) if from_report else None)
+        todo = [i for i in ids if i not in done] if ids is not None else None
+        if todo is not None:
+            earlier[0] += len(ids) - len(todo)
+        if operation == "make-private" and todo == [] and a["items"] is None:
+            if not ids:
+                record("account", a["name"], "", a["name"], "account", "none", "unchanged",
+                       f"nothing shared with the organization or the public on {source}", path, ev)
+            continue
         u = agol.user(a["name"])
         if u is None:
             record("account", a["name"], "", a["name"], "account", "none", "gone", "account no longer in ArcGIS Online", path, ev)
             continue
-        for iid in (a["items"] if a["items"] is not None else agol.user_items(u)):
+        for iid in (todo if todo is not None else [i for i in agol.user_items(u) if i not in done]):
             it = agol.item(iid)
             if it is None:
                 record("item", iid, "", a["name"], "", "none", "gone", "no longer in ArcGIS Online", path)
@@ -593,31 +635,35 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
             if it["access"] not in SHARED:
                 record("item", iid, it["title"], a["name"], it["type"], "none", "unchanged", f"already {it['access']}", path, before=before)
                 continue
-            if k in protected() or not allowed():
-                record("item", iid, it["title"], a["name"], it["type"], "make private", "not reached" if k not in protected() else "skipped",
-                       f"the run's cap ({cap})" if k not in protected() else "protected account", path, before=before)
+            if k in protected():
+                record("item", iid, it["title"], a["name"], it["type"], "make private", "skipped", "protected account", path, before=before)
                 continue
+            if not allowed():
+                break
             try:
                 agol.make_private(it)
                 record("item", iid, it["title"], a["name"], it["type"], "make private", "made private",
                        f"was {it['access']}; groups kept ({len(it['groups'])})", path, before=before)
             except Exception as e:
                 record("item", iid, it["title"], a["name"], it["type"], "make private", "failed", str(e)[:500], path, before=before)
-        if operation != "disable":
+        if operation != "disable" or full[0]:   # at the cap part way through its items, the account waits for the next run
             continue
         before = {"disabled": u.get("disabled", False)}
         if u.get("disabled"):
             record("account", a["name"], "", a["name"], "account", "none", "unchanged", "already disabled", path, ev, before)
-        elif k in protected() or not allowed():
-            record("account", a["name"], "", a["name"], "account", "disable", "not reached" if k not in protected() else "skipped",
-                   f"the run's cap ({cap})" if k not in protected() else "protected account", path, ev, before)
+        elif k in protected():
+            record("account", a["name"], "", a["name"], "account", "disable", "skipped", "protected account", path, ev, before)
+        elif not allowed():
+            break
         else:
             try:
-                done = agol.disable_user(u)
-                record("account", a["name"], "", a["name"], "account", "disable", "disabled" if done else "failed", "", path, ev, before)
+                ok = agol.disable_user(u)
+                record("account", a["name"], "", a["name"], "account", "disable", "disabled" if ok else "failed", "", path, ev, before)
             except Exception as e:
                 record("account", a["name"], "", a["name"], "account", "disable", "failed", str(e)[:500], path, ev, before)
     save(out, ledger_db, out_dir, set_id, run_id)
+    print(f"Run {run_id} of {operation} set {set_id}: {changes[0]} changes; {earlier[0]} done by earlier runs, skipped; "
+          f"items read from {source}. " + (f"Stopped at the cap ({cap}): run it again to carry on." if full[0] else "The set is finished."))
     return out
 
 

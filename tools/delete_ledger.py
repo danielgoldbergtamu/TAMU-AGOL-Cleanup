@@ -199,6 +199,11 @@ def dry_run_op(args, con, operation, kind, rows, protected, now, run_id):
                          "Nothing was recorded.")
     facts = delete_live.Facts(args.serve)
     paths = path_of(kind, rows, args.serve, con, now.date())
+
+    def shared(owner):
+        if facts.shared_items is None:
+            return "every item it owns shared with the organization or the public (no item report: the live run reads every item); "
+        return f"{len(facts.shared_items.get(delete_live.norm(owner), []))} item(s) shared with the organization or the public on {facts.item_report}; "
     out = []
     for r_ in rows:
         owner = (r_.get("owner") if kind == "items" else r_.get("user") or r_.get("key") or "").strip()
@@ -209,11 +214,11 @@ def dry_run_op(args, con, operation, kind, rows, protected, now, run_id):
         elif facts.current(owner):
             action, why = "would skip", "current on the site's Entra lookup"
         elif operation == "disable":
-            action, why = "would disable", "every item it owns shared with the organization or the public is made private first (4A); reversible"
+            action, why = "would disable", f"{shared(owner)}made private first (4A); reversible"
         elif kind == "items":
             action, why = "would make private", "if shared with the organization or the public; groups kept; reversible"
         else:
-            action, why = "would make private", "every item it owns shared with the organization or the public; groups kept; reversible"
+            action, why = "would make private", f"{shared(owner)}groups kept; reversible"
         out.append([args.set, run_id, "dry-run", kind[:-1], tid, r_.get("title", ""), owner, r_.get("item_type", "account" if kind == "accounts" else ""),
                     num(r_.get("feature_gb")), num(r_.get("file_gb")), r_.get("lifeboat_backup", ""), action, "not run (dry run)", why, now,
                     paths.get(owner.lower(), ("",))[0], None, None])
@@ -263,7 +268,7 @@ def live(args):
         delete_live.run(args.set, args.csv, args.db, args.serve, args.confirm, cap=args.cap, limit=args.limit, permanent=args.permanent,
                         overrides=overrides)
     else:
-        delete_live.run_op(args.set, args.csv, args.db, args.serve, args.confirm, op, cap=args.cap, limit=args.limit)
+        delete_live.run_op(args.set, args.csv, args.db, args.serve, args.confirm, op, cap=args.cap, limit=args.limit, read_all=args.all_items)
 
 
 def restore(args):
@@ -273,9 +278,30 @@ def restore(args):
 
 
 def undo(args):
-    """Puts back what a make-private or disable run changed. Only on the maintainer's go-ahead in chat."""
+    """Puts back what a make-private or disable run changed, or with --all-runs every run of the set, newest first. Only on
+    the maintainer's go-ahead in chat."""
     import delete_live
-    delete_live.undo(args.set, args.run, args.db, args.confirm)
+    if bool(args.run) == bool(args.all_runs):
+        raise SystemExit("Give --run <run id> or --all-runs, not both. Nothing was changed.")
+    if args.run:
+        delete_live.undo(args.set, args.run, args.db, args.confirm)
+        return
+    with connect(args.db) as con:
+        runs = [r for (r,) in con.execute("""SELECT run_id FROM DELETE_Action WHERE set_id = ? AND phase = 'live'
+                                             AND result IN ('made private', 'disabled') GROUP BY run_id ORDER BY MIN(acted_at) DESC""",
+                                          [args.set]).fetchall()]
+    if not runs:
+        raise SystemExit(f"No run of set {args.set} made anything private or disabled anything. Nothing was changed.")
+    for r in runs:
+        out = delete_live.undo(args.set, r, args.db, args.confirm)
+        print(f"undid run {r}: " + ", ".join(f"{k} {v}" for k, v in sorted(_count(o["result"] for o in out).items())))
+
+
+def _count(values):
+    c = {}
+    for v in values:
+        c[v] = c.get(v, 0) + 1
+    return c
 
 
 def list_sets(args):
@@ -315,11 +341,14 @@ def main(argv=None):
     l_.add_argument("--cap", type=int, default=200, help="most changes (made private, deleted) in this run")
     l_.add_argument("--limit", type=int, help="only the first N rows of the set (the restore test: 1)")
     l_.add_argument("--permanent", action="store_true", help="delete permanently instead of to the recycle bin")
+    l_.add_argument("--all-items", action="store_true", help="make-private or disable: read every item each account owns from ArcGIS "
+                                                            "Online, not only those the newest item report shows shared")
     l_.add_argument("--override", help="for this run only, comma-separated: notice (the 30-day notice), week (delete at once, "
                                        "no private-and-wait week), current-owner (the owner is current). A failed Lifeboat recheck never")
     u_ = sub.add_parser("undo", help="put back what a make-private or disable run changed: ONLY on the maintainer's go-ahead in chat")
     u_.add_argument("--set", required=True)
-    u_.add_argument("--run", required=True, help="the run id to undo (delete_ledger.py list shows each set's runs)")
+    u_.add_argument("--run", help="the run id to undo (delete_ledger.py list shows each set's runs)")
+    u_.add_argument("--all-runs", action="store_true", help="undo every run of the set, newest first")
     u_.add_argument("--confirm", required=True, help="the set id again")
     r_ = sub.add_parser("restore", help="copy an item this ledger deleted back from the Lifeboat to ArcGIS Online, and check it")
     r_.add_argument("--set", required=True)
