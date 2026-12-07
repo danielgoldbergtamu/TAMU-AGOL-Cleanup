@@ -26,6 +26,7 @@ approval, never a substitute for it.
     python tools/delete_ledger.py dry-run --set <set id> --csv PROPOSED-deletions_....csv --serve agol-serve.duckdb
     python tools/delete_ledger.py live --set <set id> --csv PROPOSED-deletions_....csv --serve agol-serve.duckdb \\
         --confirm <set id>          # ONLY on the maintainer's go-ahead in chat for this set and this run
+    python tools/delete_ledger.py restore --set <set id> --item <deleted item id> --confirm <set id>
     python tools/delete_ledger.py list
 """
 import argparse
@@ -251,10 +252,24 @@ def live(args):
     import delete_live
     with connect(args.db) as con:
         op = (con.execute("SELECT COALESCE(operation, 'delete') FROM DELETE_Set WHERE set_id = ?", [args.set]).fetchone() or ["delete"])[0]
+    overrides = [o.strip() for o in (args.override or "").split(",") if o.strip()]
+    if overrides:   # said out loud, and the set id typed again, before anything runs (kubernetes-config#241)
+        if op != "delete":
+            raise SystemExit("--override is for delete sets only. Nothing was changed.")
+        print(f"This run of set {args.set} OVERRIDES: {', '.join(overrides)}. Each is recorded on every row it changes.")
+        if input("Type the set id again to run with these overrides: ").strip() != args.set:
+            raise SystemExit("Not confirmed. Nothing was changed.")
     if op == "delete":
-        delete_live.run(args.set, args.csv, args.db, args.serve, args.confirm, cap=args.cap, limit=args.limit, permanent=args.permanent)
+        delete_live.run(args.set, args.csv, args.db, args.serve, args.confirm, cap=args.cap, limit=args.limit, permanent=args.permanent,
+                        overrides=overrides)
     else:
         delete_live.run_op(args.set, args.csv, args.db, args.serve, args.confirm, op, cap=args.cap, limit=args.limit)
+
+
+def restore(args):
+    """Restores an item this ledger deleted, from the Lifeboat, and checks it (kubernetes-config#241)."""
+    import delete_restore
+    delete_restore.restore(args.set, args.item, args.db, args.confirm)
 
 
 def undo(args):
@@ -300,13 +315,19 @@ def main(argv=None):
     l_.add_argument("--cap", type=int, default=200, help="most changes (made private, deleted) in this run")
     l_.add_argument("--limit", type=int, help="only the first N rows of the set (the restore test: 1)")
     l_.add_argument("--permanent", action="store_true", help="delete permanently instead of to the recycle bin")
+    l_.add_argument("--override", help="for this run only, comma-separated: notice (the 30-day notice), week (delete at once, "
+                                       "no private-and-wait week), current-owner (the owner is current). A failed Lifeboat recheck never")
     u_ = sub.add_parser("undo", help="put back what a make-private or disable run changed: ONLY on the maintainer's go-ahead in chat")
     u_.add_argument("--set", required=True)
     u_.add_argument("--run", required=True, help="the run id to undo (delete_ledger.py list shows each set's runs)")
     u_.add_argument("--confirm", required=True, help="the set id again")
+    r_ = sub.add_parser("restore", help="copy an item this ledger deleted back from the Lifeboat to ArcGIS Online, and check it")
+    r_.add_argument("--set", required=True)
+    r_.add_argument("--item", required=True, help="the deleted item's id")
+    r_.add_argument("--confirm", required=True, help="the set id again")
     sub.add_parser("list", help="the recorded sets")
     args = ap.parse_args(argv)
-    {"new-set": new_set, "dry-run": dry_run, "live": live, "undo": undo, "list": list_sets}[args.cmd](args)
+    {"new-set": new_set, "dry-run": dry_run, "live": live, "undo": undo, "restore": restore, "list": list_sets}[args.cmd](args)
 
 
 if __name__ == "__main__":

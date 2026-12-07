@@ -111,7 +111,7 @@ def user(name, email, last=OLD):
 
 
 def recheck_with(passed, complete, groups=None):
-    def recheck(owners, ledger_db):
+    def recheck(owners, ledger_db, items=None):
         c = duckdb.connect(ledger_db)
         c.execute("CREATE TABLE IF NOT EXISTS LIFEBOAT_Check (run_id VARCHAR, item_id VARCHAR, passed BOOLEAN, evidence_sha256 VARCHAR)")
         c.execute("CREATE TABLE IF NOT EXISTS LIFEBOAT_AccountCheck (run_id VARCHAR, account VARCHAR, complete BOOLEAN, evidence_sha256 VARCHAR, verified_at TIMESTAMP)")
@@ -286,6 +286,76 @@ def main():
         raise AssertionError("not refused")
     except SystemExit as e:
         assert "lists accounts" in str(e)
+    # overrides (kubernetes-config#241, 1A 2A): a current owner's item deleted at once only with all three; a failed
+    # recheck never; each override recorded on the row
+    serve_today(TODAY)
+    fake5 = Fake({"own1": item("boss", "public"), "own2": item("boss", "private")}, {"boss": user("boss", "boss@tamu.edu", "2026-12-01")})  # made-up addresses: leak-check: allow
+    sid, path = new_set(tmp, ledger, "own.csv", "item_id,owner,lifeboat_backup", ["own1,boss,confirmed", "own2,boss,confirmed"])
+    rc = recheck_with({"own1": True, "own2": False}, {})
+    r = results(delete_live.run(sid, path, ledger, serve, sid, agol=fake5, now=NOW, protected=no_protected, out_dir=tmp, recheck=rc))
+    assert r[("own1", "live")][0] == "skipped" and "owner is current" in r[("own1", "live")][2]
+    r = results(delete_live.run(sid, path, ledger, serve, sid, agol=fake5, now=NOW, protected=no_protected, out_dir=tmp, recheck=rc,
+                                overrides=["current-owner"]))
+    assert r[("own1", "live")][0] == "skipped" and "30-day notice" in r[("own1", "live")][2]
+    r = results(delete_live.run(sid, path, ledger, serve, sid, agol=fake5, now=NOW, protected=no_protected, out_dir=tmp, recheck=rc,
+                                overrides=["current-owner", "notice"]))
+    assert r[("own1", "deprecate")][0] == "made private", r
+    fake5.items["own1"]["access"] = "public"
+    r = results(delete_live.run(sid, path, ledger, serve, sid, agol=fake5, now=NOW, protected=no_protected, out_dir=tmp, recheck=rc,
+                                overrides=["current-owner", "notice", "week"]))
+    assert r[("own1", "live")][0] == "deleted" and "OVERRIDDEN: current-owner, notice, week" in r[("own1", "live")][2], r[("own1", "live")]
+    assert r[("own2", "live")][0] == "skipped" and "recheck" in r[("own2", "live")][2]
+    for bad in (["backup"], ["recheck"]):
+        try:
+            delete_live.run(sid, path, ledger, serve, sid, agol=fake5, now=NOW, protected=no_protected, out_dir=tmp, recheck=rc, overrides=bad)
+            raise AssertionError("not refused")
+        except SystemExit as e:
+            assert "cannot override" in str(e)
+    # restore (kubernetes-config#241, 3B): only items this ledger deleted; copied back, shared as before, checked
+    import types
+    import delete_restore
+    c = duckdb.connect(ledger)
+    c.execute("CREATE TABLE IF NOT EXISTS LIFEBOAT_Check (run_id VARCHAR, item_id VARCHAR, passed BOOLEAN, evidence_sha256 VARCHAR)")
+    for col in ("item_owner", "access", "group_ids", "lifeboat_item_id", "title", "item_type"):
+        c.execute(f"ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS {col} VARCHAR")
+    c.execute("ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS checked_at TIMESTAMP")
+    c.execute("INSERT INTO LIFEBOAT_Check (run_id, item_id, passed, item_owner, access, group_ids, lifeboat_item_id, title, item_type, checked_at) "
+              "VALUES ('lbx', 'own1', true, 'boss', 'public', '[\"g1\", \"gone\"]', 'own1', 'Roads', 'Feature Service', ?)", [NOW])
+    c.close()
+    layer = {"name": "roads", "geometry": "esriGeometryPolyline", "fields": [["name", "esriFieldTypeString"]], "features": 10,
+             "sample": [[{"name": "a"}, "[1.0, 2.0]"]]}
+
+    class P:
+        def __init__(self, features=10):
+            self.features, self.shared = features, None
+        def in_agol(self, iid): return False
+        def lifeboat_item(self, iid): return types.SimpleNamespace(id=iid, type="Feature Service", which="lb")
+        def clone(self, lb, owner): return types.SimpleNamespace(id="new1", type="Feature Service", which="agol"), ["new1"]
+        def share(self, item, access, gids):
+            self.shared = (access, gids)
+            return [g for g in gids if g != "gone"], [g for g in gids if g == "gone"]
+        def facts(self, item):
+            return {"type": "Feature Service", "layers": [["layer", dict(layer, features=self.features if item.which == "agol" else 10,
+                                                                          fields=layer["fields"] + ([["globalid", "x"]] if item.which == "lb" else []))]]}
+        def item_url(self, portal, iid): return f"https://{portal}/home/item.html?id={iid}"
+
+    sid_own = c_sid = duckdb.connect(ledger).execute("SELECT set_id FROM DELETE_Action WHERE target_id = 'own1' AND result = 'deleted'").fetchone()[0]
+    r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P(features=9), now=NOW, out_dir=tmp))
+    assert r[("own1", "restore-check")][:1] == ("failed",) and "counts" in r[("own1", "restore-check")][2]
+    p_ = P()
+    r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=p_, now=NOW, out_dir=tmp))
+    assert r[("own1", "restore")][0] == "restored" and "new1" in r[("own1", "restore")][2] and "1 group(s) no longer exist" in r[("own1", "restore")][2]
+    assert r[("own1", "restore-check")][0] == "passed", r
+    assert p_.shared == ("public", ["g1", "gone"])
+    c = duckdb.connect(ledger)
+    assert c.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE passed) FROM DELETE_Restore").fetchone() == (2, 1)
+    c.close()
+    for iid, msg in [("own2", "has not deleted"), ("q1", "has not deleted"), ("own1", "restored already")]:
+        try:
+            delete_restore.restore(sid_own, iid, ledger, sid_own, portals=P(), now=NOW, out_dir=tmp)
+            raise AssertionError("not refused")
+        except SystemExit as e:
+            assert msg in str(e), e
     print("delete_live: all tests passed")
 
 

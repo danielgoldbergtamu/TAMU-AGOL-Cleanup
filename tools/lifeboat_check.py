@@ -52,6 +52,8 @@ Reads only; changes nothing in either portal.
 
 Usage (ArcGIS Pro clone Python):
     python tools/lifeboat_check.py --from-year 2010 --to-year 2013
+    python tools/lifeboat_check.py --items <item id>,<item id>        # given items, any year (the restore test)
+    python tools/lifeboat_check.py --owners <account>                 # one account, every year, with its account check
 """
 import argparse
 import collections
@@ -364,14 +366,19 @@ def compare(a, l, a_groups, lb_group, lb_by_key, lb_items, lb_user, ours):
 def main(argv=None):
     """Checks the years asked for; returns (run id, items checked this time, items in those years)."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--from-year", type=int, required=True)
-    ap.add_argument("--to-year", type=int, required=True)
+    ap.add_argument("--from-year", type=int, default=2000)
+    ap.add_argument("--to-year", type=int, default=datetime.date.today().year)
     ap.add_argument("--db", default=os.path.join(db.SCRIPT_DIR, "data", "lifeboat-check.duckdb"))
     ap.add_argument("--recheck", action="store_true", help="check every item again, even unchanged ones")
     ap.add_argument("--owners", help="only these owners' items, comma-separated, checked in this order (the sweep's "
                                      "owner order, 7 December 2026)")
+    ap.add_argument("--items", help="only these items, comma-separated ids, whatever their year (the restore test, "
+                                    "kubernetes-config#241); no account check is written")
     args = ap.parse_args(argv)
     owners = [o.strip() for o in (args.owners or "").split(",") if o.strip()]
+    only_items = [i.strip().lower() for i in (args.items or "").split(",") if i.strip()]
+    if only_items and owners:
+        raise SystemExit("--items and --owners cannot be used together. Nothing was read.")
     run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-lifeboat"
     T.s.clear()
     started = time.perf_counter()
@@ -431,7 +438,9 @@ def main(argv=None):
     query = f"orgid:{agol.properties.id}"
     if owners:
         query += " AND (" + " OR ".join('owner:"' + o.replace('"', "") + '"' for o in owners) + ")"
-    agol_items = T("ArcGIS Online list", search_all, agol, query, start, end)
+    agol_items = [x for x in (T("ArcGIS Online list", agol.content.get, i) for i in only_items) if x is not None] if only_items         else T("ArcGIS Online list", search_all, agol, query, start, end)
+    if only_items and len(agol_items) < len(only_items):
+        print(f"  not in ArcGIS Online: {', '.join(sorted(set(only_items) - {a.id for a in agol_items}))}")
     if owners:   # the search may match more loosely than an exact name: keep only these owners, in their order
         rank = {o.lower(): i for i, o in enumerate(owners)}
         agol_items = sorted((a for a in agol_items if (a.owner or "").lower() in rank), key=lambda a: (rank[a.owner.lower()], a.created or 0))

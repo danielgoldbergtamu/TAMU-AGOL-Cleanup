@@ -90,7 +90,8 @@ def entra_lookup(run):
 LIFEBOAT_KEYS = {"LIFEBOAT_Check": ["run_id", "item_id"], "AGOL_Group": ["run_id", "group_id"], "LIFEBOAT_Runs": ["run_id"],
                  "LIFEBOAT_RestoredYears": ["exported_at", "year"],
                  # the deletion ledger (tools/delete_ledger.py, 7 December 2026), handed over with the check's results
-                 "DELETE_Set": ["set_id"], "DELETE_Action": ["set_id", "run_id", "target_id"],
+                 "DELETE_Set": ["set_id"], "DELETE_Action": ["set_id", "run_id", "target_id", "phase"],
+                 "DELETE_Restore": ["run_id", "item_id"],
                  # the audit trail (kubernetes-config#236): each account's and group's verification
                  "LIFEBOAT_AccountCheck": ["run_id", "account"], "LIFEBOAT_GroupCheck": ["run_id", "group_id"]}
 # how long a dry run waits for a check made before it to arrive before it is recorded as having none

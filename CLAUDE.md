@@ -74,6 +74,16 @@ maintainer's workstation only, never from the cluster or the pipeline:
    `--permanent`; at most `--cap` (200) changes; `--limit 1` for the restore test. Normal-path items are made private
    in the first run and deleted by a run at least 7 days later.
 
+**Overrides and restores** (kubernetes-config#241; decided 7 December 2026, 1A 2A 3B). `live --override
+notice,week,current-owner` waives, for that run only, the 30-day notice, the private-and-wait week, and the rule that a
+current owner's content is left alone. The run prints them and asks for the set id again, and every row an override
+changed says so. **A failed Lifeboat recheck can never be overridden**, and neither can the protected list. Restores
+are done by this project, not GEO Jobe Backup My Org, which is being replaced as unreliable: `delete_ledger.py restore
+--set <id> --item <deleted id> --confirm <id>` copies an item this ledger deleted from the Lifeboat (read-only) into
+ArcGIS Online under its owner, shares it as it was, and checks it against its Lifeboat copy with the backup check's own
+tests (`DELETE_Restore`, sealed evidence). The copy gets a new item id. `tools/lifeboat_check.py --items <ids>` checks
+given items, whatever their year.
+
 **Making content private, and disabling accounts** (kubernetes-config#239; decided 7 December 2026, 1A-5A). The same
 ledger and the same audit trail as a delete: `new-set --operation make-private` (every item the account owns that is
 shared with the organization or the public is made private; groups kept) or `--operation disable` (the account is

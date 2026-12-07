@@ -229,12 +229,16 @@ class ArcGIS:
         return bool(user["_obj"].delete())
 
 
-def lifeboat_recheck(owners, ledger_db):
-    """Checks these owners' items in every year again (tools/lifeboat_check.py); returns its run id."""
+def lifeboat_recheck(owners, ledger_db, items=None):
+    """Checks again (tools/lifeboat_check.py --recheck): every item, in every year, of these owners, with their account
+    checks; and, separately, just these items. Returns the run ids."""
     import lifeboat_check
-    run_id, _, _ = lifeboat_check.main(["--from-year", "2000", "--to-year", str(datetime.date.today().year),
-                                        "--owners", ",".join(owners), "--recheck", "--db", ledger_db])
-    return run_id
+    runs = []
+    if owners:
+        runs.append(lifeboat_check.main(["--owners", ",".join(owners), "--recheck", "--db", ledger_db])[0])
+    if items:
+        runs.append(lifeboat_check.main(["--items", ",".join(items), "--recheck", "--db", ledger_db])[0])
+    return runs
 
 
 ACTION_COLUMNS = ["set_id", "run_id", "phase", "target_kind", "target_id", "title", "owner", "item_type", "feature_gb", "file_gb",
@@ -294,12 +298,19 @@ def save(out, ledger_db, out_dir, set_id, run_id):
     print(f"Run {run_id} of set {set_id}: " + ", ".join(f"{v} {k}" for k, v in sorted(tally.items())) + f". Results: {path_csv}")
 
 
+OVERRIDABLE = ("notice", "week", "current-owner")   # 1A, kubernetes-config#241; a failed recheck never (2A)
+
+
 def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat_recheck, now=None, cap=DEFAULT_CAP,
-        limit=None, permanent=False, protected=None, out_dir=None):
+        limit=None, permanent=False, protected=None, out_dir=None, overrides=()):
     """Runs a delete set. Returns the result rows. agol: an ArcGIS (or a fake); None signs in as the maintainer."""
     from delete_ledger import connect
     now = now or datetime.datetime.now()
     today = now.date()
+    overrides = tuple(overrides or ())
+    bad = [o for o in overrides if o not in OVERRIDABLE]
+    if bad:
+        refuse(f"cannot override {', '.join(bad)}: only {', '.join(OVERRIDABLE)} (a failed Lifeboat recheck never).")
     kind, rows, facts = preflight(set_id, csv_path, ledger_db, serve, confirm, today, ("delete",))
     with connect(ledger_db) as con:
         deprecated = {t: at for t, at in con.execute(
@@ -328,13 +339,23 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
         if a["items"] is None:
             a["items"] = agol.user_items(a["user"]) if a["user"] else []
 
-    print(f"checking the Lifeboat again for {len(accounts)} accounts ...")
-    lb_run = recheck([a["name"] for a in accounts.values() if a["name"]], ledger_db)
+    # the Lifeboat again: whole accounts where the account check matters (an account set, or an owner not in Entra, who
+    # may take the unreachable path), else just the set's items (an owner in Entra is on the normal path whatever)
+    whole = [a["name"] for k, a in accounts.items() if a["name"] and (kind == "accounts" or facts.account(k).get("classification") == NOT_IN_ENTRA)]
+    just = [i for k, a in accounts.items() if a["name"] not in whole for i in a["items"]]
+    print(f"checking the Lifeboat again: {len(whole)} whole accounts, {len(just)} items ...")
+    lb_runs = recheck(whole, ledger_db, items=just)
+    lb_runs = [lb_runs] if isinstance(lb_runs, str) else list(lb_runs)
     with duckdb.connect(ledger_db, read_only=True) as lc:
-        checks = {i: (p, e) for i, p, e in lc.execute("SELECT item_id, passed, evidence_sha256 FROM LIFEBOAT_Check WHERE run_id = ?", [lb_run]).fetchall()}
-        acheck = {norm(a): (c, e) for a, c, e in lc.execute("SELECT account, complete, evidence_sha256 FROM LIFEBOAT_AccountCheck WHERE run_id = ?", [lb_run]).fetchall()}
-        gcheck = {g: (i, e) for g, i, e in lc.execute("SELECT group_id, in_lifeboat, evidence_sha256 FROM LIFEBOAT_GroupCheck WHERE run_id = ?", [lb_run]).fetchall()} \
-            if lc.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'LIFEBOAT_GroupCheck'").fetchone() else {}
+        has = lambda t: lc.execute("SELECT 1 FROM information_schema.tables WHERE table_name = ?", [t]).fetchone()
+        within = "run_id IN (SELECT UNNEST(?))"
+        checks = {i: (p, e) for i, p, e in lc.execute(f"SELECT item_id, passed, evidence_sha256 FROM LIFEBOAT_Check WHERE {within}", [lb_runs]).fetchall()}
+        acheck = {norm(a): (c, e) for a, c, e in lc.execute(f"SELECT account, complete, evidence_sha256 FROM LIFEBOAT_AccountCheck WHERE {within}", [lb_runs]).fetchall()} \
+            if has("LIFEBOAT_AccountCheck") else {}
+        gcheck = {g: (i, e) for g, i, e in lc.execute(f"SELECT group_id, in_lifeboat, evidence_sha256 FROM LIFEBOAT_GroupCheck WHERE {within}", [lb_runs]).fetchall()} \
+            if has("LIFEBOAT_GroupCheck") else {}
+    if overrides:
+        print(f"OVERRIDES for this run: {', '.join(overrides)} (recorded on every row they change)")
 
     out, changes = [], [0]
 
@@ -359,6 +380,12 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
             if kind == "accounts":
                 record("account", a["name"], "", a["name"], "account", "", "none", "skipped", "protected account", "live", "", None)
             continue
+        if facts.current(k) and "current-owner" not in overrides:
+            for iid in a["items"]:
+                record("item", iid, "", a["name"], "", "", "none", "skipped", "the owner is current on today's Entra lookup", "live", "", None)
+            if kind == "accounts":
+                record("account", a["name"], "", a["name"], "account", "", "none", "skipped", "current on today's Entra lookup", "live", "", None)
+            continue
         live_items = {iid: agol.item(iid) for iid in a["items"]}
         complete, a_ev = acheck.get(k, (None, None))
         ok, why = unreachable(a["name"], facts, today, live=u, account_complete=complete)
@@ -369,6 +396,7 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
         path = "unreachable" if ok else "normal"
         notice_over = facts.account(k).get("status") == NOTICE_OVER
         note = "" if ok else "normal path (" + "; ".join(why) + ")"
+        used = ["current-owner"] if facts.current(k) else []   # the overrides this account's rows rely on
 
         all_gone = True
         for iid, it in live_items.items():
@@ -391,12 +419,16 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
                 record("item", iid, title, a["name"], typ, state, "none", "skipped", "Lifeboat backup not confirmed in this run's recheck", "live", path, ev)
                 continue
             if path == "normal":
-                if not notice_over:
+                if not notice_over and "notice" in overrides:
+                    used = sorted(set(used) | {"notice"})
+                if not notice_over and "notice" not in overrides:
                     all_gone = False
                     record("item", iid, title, a["name"], typ, state, "none", "skipped", "the 30-day notice is not over; " + note, "live", path, ev)
                     continue
                 at = deprecated.get(iid)
-                if at is None:
+                if at is None and "week" in overrides:
+                    used = sorted(set(used) | {"week"})
+                elif at is None:
                     all_gone = False
                     if not allowed():
                         record("item", iid, title, a["name"], typ, state, "make private", "not reached", f"the run's cap ({cap})", "deprecate", path, ev)
@@ -408,12 +440,14 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
                     except Exception as e:
                         record("item", iid, title, a["name"], typ, state, "make private", "failed", str(e)[:500], "deprecate", path, ev)
                     continue
-                if now - at < datetime.timedelta(days=DEPRECATE_DAYS):
+                if at is not None and now - at < datetime.timedelta(days=DEPRECATE_DAYS) and "week" in overrides:
+                    used = sorted(set(used) | {"week"})
+                elif now - at < datetime.timedelta(days=DEPRECATE_DAYS) if at is not None else False:
                     all_gone = False
                     record("item", iid, title, a["name"], typ, state, "none", "waiting",
                            f"made private {at:%Y-%m-%d}; delete on or after {(at + datetime.timedelta(days=DEPRECATE_DAYS)):%Y-%m-%d}", "live", path, ev)
                     continue
-                if it["access"] != "private":
+                if at is not None and it["access"] != "private" and "week" not in overrides:
                     all_gone = False
                     record("item", iid, title, a["name"], typ, state, "none", "skipped", f"shared again since it was made private ({it['access']})", "live", path, ev)
                     continue
@@ -434,7 +468,8 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
                 done = agol.delete_item(it, permanent)
                 all_gone &= done
                 record("item", iid, title, a["name"], typ, state, "delete", "deleted" if done else "failed",
-                       ("permanently" if permanent else "to the recycle bin") + ("" if ok else "; after the week"), "live", path, ev)
+                       ("permanently" if permanent else "to the recycle bin") + ("" if ok or "week" in used else "; after the week")
+                       + (f"; OVERRIDDEN: {', '.join(used)}" if used else ""), "live", path, ev)
             except Exception as e:
                 all_gone = False
                 record("item", iid, title, a["name"], typ, state, "delete", "failed", str(e)[:500], "live", path, ev)
@@ -442,7 +477,7 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
         if kind != "accounts":
             continue
         # the account itself: only once it owns nothing, after its groups (each in the Lifeboat)
-        if path == "normal" and not notice_over:
+        if path == "normal" and not notice_over and "notice" not in overrides:
             record("account", a["name"], "", a["name"], "account", "", "none", "skipped", "the 30-day notice is not over; " + note, "live", path, a_ev)
             continue
         if not all_gone or agol.user_items(u):
