@@ -5,7 +5,11 @@ sharing, groups and their members, and what it uses and what uses it (docs/remov
 decided (7 December 2026) that this runs on the cluster, continuously, until every item has been checked, and then
 keeps going on the items that change (docs/backup-check-plan.md, "Checking every year").
 
-Each pass goes through the years: the reviewed restored years first, oldest first, then every other year from
+Each pass first goes through the owners in the order they will be removed (Dan, 7 December 2026: "start with the
+oldest users first since that is the order we will be deleting from"; 1A, 2A): with --owner-order, every account the
+site classifies as not current (no current affiliation, or not in Entra) that owns content, the longest since its last
+sign-in first (never signed in before all), a batch at a time, every item of theirs created in the restored years, each
+batch handed over as it finishes. Then the years: the reviewed restored years first, oldest first, then every other year from
 --first-year to this year (their results are recorded, but those items are never offered for deletion). For each
 year it runs tools/lifeboat_check.py, which checks only the items never checked, changed since their last check, or
 checked by an older CHECK_VERSION, and saves every result as it goes (a stopped sweep loses nothing). Each year's
@@ -21,6 +25,7 @@ only its own database (--db) and the inbox. Deletes nothing anywhere, except its
 
     python tools/lifeboat_sweep.py --db /work/lifeboat-check.duckdb --inbox /handover \
         --restored-years /config/lifeboat_restored_years.csv
+    python tools/lifeboat_sweep.py ... --owner-order /site/agol-serve.duckdb   owners in removal order first
     python tools/lifeboat_sweep.py ... --once        one pass, then stop (tests)
 """
 import argparse
@@ -48,6 +53,36 @@ def year_order(restored_csv, first_year, last_year=None):
     return restored + others
 
 
+OWNER_BATCH = 25   # accounts per check run: one search, and results handed over every batch
+
+
+def owner_order(serve_db, work_dir):
+    """The accounts to check first, in removal order, from the site's database (a copy, opened read-only): not current,
+    owning content, the longest since their last sign-in first, never signed in before all."""
+    import shutil
+    import duckdb
+    copy = os.path.join(work_dir, "owner-order.duckdb")
+    shutil.copyfile(serve_db, copy)   # the job replaces the file while we read: read a copy of our own
+    try:
+        with duckdb.connect(copy, read_only=True) as c:
+            return [u for (u,) in c.execute("""SELECT user FROM DASH_Account
+                WHERE classification <> 'current' AND COALESCE(items, 0) > 0
+                ORDER BY TRY_CAST(last_login AS DATE) ASC NULLS FIRST, lower(user)""").fetchall()]
+    finally:
+        os.remove(copy)
+
+
+def run_and_hand_over(args, label, check_args):
+    """One check run, its results handed over if it checked anything. Returns (checked, items)."""
+    run_id, checked, items = lifeboat_check.main(check_args + ["--db", args.db])
+    if checked:
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        lifeboat_export.main(["--db", args.db, "--restored-years", args.restored_years, "--run-id", run_id,
+                              "--out", os.path.join(args.inbox, f"lifeboat-sweep_{stamp}_{label}.duckdb")])
+    log(f"{label}: {items} items, {checked} checked this time (run {run_id})")
+    return checked, items
+
+
 def prune(inbox, keep_days):
     """The sweep's own handed-over files older than keep_days (the daily run took them long ago)."""
     cutoff = time.time() - keep_days * 86400
@@ -67,6 +102,8 @@ def main(argv=None):
     ap.add_argument("--retry-minutes", type=float, default=15, help="wait after a year that failed")
     ap.add_argument("--keep-days", type=int, default=14, help="handed-over files kept in the inbox")
     ap.add_argument("--once", action="store_true", help="one pass, then stop")
+    ap.add_argument("--owner-order", help="the site's database (agol-serve.duckdb): check the accounts not current first, "
+                                          "longest since their last sign-in first")
     args = ap.parse_args(argv)
     os.makedirs(args.inbox, exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
@@ -76,15 +113,31 @@ def main(argv=None):
         years = year_order(args.restored_years, args.first_year, args.last_year)   # read again each pass: the list grows
         log(f"pass {passes}: years {years}")
         checked_pass, failed = 0, []
+        restored = sorted({y for y, _, _ in lifeboat_export.restored_years(args.restored_years)})
+        if args.owner_order and restored:
+            try:
+                owners = owner_order(args.owner_order, os.path.dirname(os.path.abspath(args.db)))
+            except Exception:
+                owners = []
+                log(f"owner order: could not be read, years only this pass:\n{traceback.format_exc()}")
+            log(f"owner order: {len(owners)} accounts not current with content, {restored[0]} to {restored[-1]}")
+            for b in range(0, len(owners), OWNER_BATCH):
+                batch = owners[b:b + OWNER_BATCH]
+                try:
+                    checked, _ = run_and_hand_over(args, f"owners-{b + 1}-{b + len(batch)}",
+                                                   ["--from-year", str(restored[0]), "--to-year", str(restored[-1]), "--owners", ",".join(batch)])
+                    checked_pass += checked
+                except SystemExit as e:
+                    log(f"owners {b + 1}-{b + len(batch)}: REFUSED: {e}")
+                    raise
+                except Exception:
+                    failed.append(f"owners {b + 1}-{b + len(batch)}")
+                    log(f"owners {b + 1}-{b + len(batch)}: failed, retried next pass:\n{traceback.format_exc()}")
+                    time.sleep(args.retry_minutes * 60)
         for y in years:
             try:
-                run_id, checked, items = lifeboat_check.main(["--from-year", str(y), "--to-year", str(y), "--db", args.db])
+                checked, _ = run_and_hand_over(args, str(y), ["--from-year", str(y), "--to-year", str(y)])
                 checked_pass += checked
-                if checked:
-                    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-                    lifeboat_export.main(["--db", args.db, "--restored-years", args.restored_years, "--run-id", run_id,
-                                          "--out", os.path.join(args.inbox, f"lifeboat-sweep_{stamp}_{y}.duckdb")])
-                log(f"{y}: {items} items, {checked} checked this time (run {run_id})")
             except SystemExit as e:   # a refusal (not read-only, settings missing): stop, and say why
                 log(f"{y}: REFUSED: {e}")
                 raise

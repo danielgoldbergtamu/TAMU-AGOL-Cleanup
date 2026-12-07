@@ -339,7 +339,10 @@ def main(argv=None):
     ap.add_argument("--to-year", type=int, required=True)
     ap.add_argument("--db", default=os.path.join(db.SCRIPT_DIR, "data", "lifeboat-check.duckdb"))
     ap.add_argument("--recheck", action="store_true", help="check every item again, even unchanged ones")
+    ap.add_argument("--owners", help="only these owners' items, comma-separated, checked in this order (the sweep's "
+                                     "owner order, 7 December 2026)")
     args = ap.parse_args(argv)
+    owners = [o.strip() for o in (args.owners or "").split(",") if o.strip()]
     run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-lifeboat"
     T.s.clear()
     started = time.perf_counter()
@@ -395,8 +398,14 @@ def main(argv=None):
 
     start = int(datetime.datetime(args.from_year, 1, 1, tzinfo=datetime.timezone.utc).timestamp() * 1000)
     end = int(datetime.datetime(args.to_year + 1, 1, 1, tzinfo=datetime.timezone.utc).timestamp() * 1000) - 1
-    print(f"reading ArcGIS Online items created {args.from_year} to {args.to_year} ...")
-    agol_items = T("ArcGIS Online list", search_all, agol, f"orgid:{agol.properties.id}", start, end)
+    print(f"reading ArcGIS Online items created {args.from_year} to {args.to_year}" + (f" owned by {len(owners)} accounts" if owners else "") + " ...")
+    query = f"orgid:{agol.properties.id}"
+    if owners:
+        query += " AND (" + " OR ".join('owner:"' + o.replace('"', "") + '"' for o in owners) + ")"
+    agol_items = T("ArcGIS Online list", search_all, agol, query, start, end)
+    if owners:   # the search may match more loosely than an exact name: keep only these owners, in their order
+        rank = {o.lower(): i for i, o in enumerate(owners)}
+        agol_items = sorted((a for a in agol_items if (a.owner or "").lower() in rank), key=lambda a: (rank[a.owner.lower()], a.created or 0))
     print(f"  {len(agol_items)} items")
 
     org_id, url_key = agol.properties.id, (agol.properties.get("urlKey") or "").lower()
