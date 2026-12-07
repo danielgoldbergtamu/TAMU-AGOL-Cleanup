@@ -1331,6 +1331,11 @@ function accountList() {
     { h: "Feature", s: "feature_gb", n: 1, d: 1, f: r => gb(r.feature_gb) },
     { h: "File", s: "file_gb", n: 1, d: 1, f: r => gb(r.file_gb) },
     { h: "Groups owned", s: "groups_owned", n: 1, d: 1, f: r => n(r.groups_owned || 0) },
+    // its items' Lifeboat backups (issue #229): a safe test delete needs every one backed up
+    { h: "Backed up", s: "lb_share", n: 1, d: 1, f: r => !r.lb_items ? muted("no items") : `${n(r.lb_backed)} of ${n(r.lb_items)}`
+        + (r.lb_backed && r.lb_backed === r.lb_items ? ' <span class="lb lb-confirmed" title="Every item has a confirmed Lifeboat backup">all</span>' : "")
+        + (r.lb_backed ? `<br><span class="muted small">${gb(r.lb_backed_gb)} feature</span>` : "") },
+    { h: "Not ready", s: "lb_not_ready", n: 1, d: 1, f: r => r.lb_not_ready ? n(r.lb_not_ready) : muted("0") },
     { h: "Removal group", s: "group", w: 1, f: r => esc(r.group || "") },
     { h: "Supervisor", w: 1, f: r => who(r.supervisor, "none on record") },
   ], [
@@ -1338,6 +1343,7 @@ function accountList() {
     { k: "classification", label: "Classification", show: v => SHOWN[v] || v },
     { k: "projected", label: "Projected" }, { k: "signin", label: "Last sign-in" },
     { k: "role", label: "Role" }, { k: "login", label: "Login" }, { k: "owns", label: "Owns content" },
+    { k: "lifeboat", label: "Lifeboat backup" },
   ], "feature_gb");
 }
 function itemList() {

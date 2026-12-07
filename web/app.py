@@ -277,7 +277,7 @@ def list_data(request: Request, kind: str, format: str = "json", sort: str = "fe
     try:
         if kind == "accounts":
             data = queries.account_list(cur, True, q=q, classification=classification, login=login, signin=signin, role=role,
-                                        owns=owns, projected=projected, sort=sort, desc=desc, offset=offset, csv_out=as_csv)
+                                        owns=owns, projected=projected, lifeboat=lifeboat, sort=sort, desc=desc, offset=offset, csv_out=as_csv)
         else:
             data = queries.item_list(cur, True, q=q, item_type=item_type, owner_status=owner_status, viewed=viewed, share=share,
                                      tier=tier, lifeboat=lifeboat, sort=sort, desc=desc, offset=offset, csv_out=as_csv)

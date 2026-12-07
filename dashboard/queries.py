@@ -515,7 +515,12 @@ VIEW_PERIODS = [(365, "within 1 year"), (730, "1-2 years"), (1825, "2-5 years"),
 ACCOUNT_SORTS = {"feature_gb": "feature_gb", "user": "lower(user)", "name": "lower(name)", "classification": "classification",
                  "login": "login", "role": "role", "unit": "unit", "sub_unit": "sub_unit", "last_login": "TRY_CAST(last_login AS DATE)",
                  "joined": "TRY_CAST(joined AS DATE)", "items": "items", "file_gb": "file_gb", "groups_owned": "groups_owned",
-                 "projected": "projected", "group": '"group"'}
+                 "projected": "projected", "group": '"group"', "lb_share": "lb_share", "lb_backed": "lb_backed",
+                 "lb_not_ready": "lb_not_ready", "lb_backed_gb": "lb_backed_gb"}
+# each account's Lifeboat progress (7 December 2026, issue #229): a safe test delete needs every one of its items backed up
+ACCOUNT_LIFEBOAT = {"every item backed up": "b.lb_items > 0 AND b.lb_backed = b.lb_items",
+                    "some backed up": "b.lb_backed > 0 AND b.lb_backed < b.lb_items",
+                    "none backed up": "b.lb_items > 0 AND COALESCE(b.lb_backed, 0) = 0", "no items": "COALESCE(b.lb_items, 0) = 0"}
 ITEM_SORTS = {"feature_gb": "feature_gb", "title": "lower(title)", "item_type": "item_type", "owner": "lower(owner)",
               "owner_status": "owner_status", "created": "created", "modified": "modified", "last_viewed": "last_viewed",
               "file_gb": "file_gb", "share": "share", "tier": "tier", "lifeboat": "lifeboat"}
@@ -542,10 +547,11 @@ def _facet(con, table, col):
     return [x for (x,) in con.execute(f'SELECT DISTINCT {col} FROM {table} WHERE {col} IS NOT NULL ORDER BY 1').fetchall()]
 
 
-def account_list(con, named, q="", classification="", login="", signin="", role="", owns="", projected="",
+def account_list(con, named, q="", classification="", login="", signin="", role="", owns="", projected="", lifeboat="",
                  sort="feature_gb", desc=True, offset=0, csv_out=False):
     """Every account (full edition only), filtered and sorted: name, NetID, account or email (q), Entra classification,
-    login type, last sign-in period, role, owns content (yes/no) and projected status."""
+    login type, last sign-in period, role, owns content (yes/no), projected status, and how many of its items have a
+    confirmed Lifeboat backup (lifeboat: one of ACCOUNT_LIFEBOAT)."""
     if not named or not has(con, "DASH_Account"):
         return None
     as_of = latest_snapshot(con)[0]
@@ -564,18 +570,30 @@ def account_list(con, named, q="", classification="", login="", signin="", role=
         params.append(signin)
     if owns in ("yes", "no"):
         where.append("COALESCE(a.items, 0) > 0" if owns == "yes" else "COALESCE(a.items, 0) = 0")
+    if lifeboat in ACCOUNT_LIFEBOAT:
+        where.append(ACCOUNT_LIFEBOAT[lifeboat])
+    confirmed = "l.state = 'confirmed'" if has(con, "LIFEBOAT_Latest") else "FALSE"
+    lb_join = "LEFT JOIN LIFEBOAT_Latest l ON l.item_id = i.item_id" if has(con, "LIFEBOAT_Latest") else ""
     names = "DASH_Names" if has(con, "DASH_Names") else "(SELECT NULL::VARCHAR AS key, NULL::VARCHAR AS name)"
     base = (f"""SELECT a.key, a.user, n.name, a.email, a.login, a.role, a.classification, a.unit, a.sub_unit, a.person, a.last_login,
                        ({period}) AS signin_period, a.joined, a.items, a.feature_gb, a.file_gb, a.groups_owned, a.projected,
-                       a."group", a.supervisor, a.protected
+                       a."group", a.supervisor, a.protected,
+                       COALESCE(b.lb_items, 0) AS lb_items, COALESCE(b.lb_backed, 0) AS lb_backed,
+                       COALESCE(b.lb_items, 0) - COALESCE(b.lb_backed, 0) AS lb_not_ready,
+                       COALESCE(b.lb_backed_gb, 0) AS lb_backed_gb,
+                       CASE WHEN b.lb_items > 0 THEN b.lb_backed / b.lb_items END AS lb_share
                 FROM DASH_Account a
                 LEFT JOIN {names} n ON n.key = a.key
+                LEFT JOIN (SELECT i.key, COUNT(*) AS lb_items, COUNT(*) FILTER (WHERE {confirmed}) AS lb_backed,
+                                  COALESCE(SUM(i.feature_gb) FILTER (WHERE {confirmed}), 0) AS lb_backed_gb
+                           FROM DASH_Item i {lb_join} GROUP BY i.key) b ON b.key = a.key
                 WHERE {' AND '.join(where)}""")
     total, found = _listing(con, base, params, ACCOUNT_SORTS, sort, desc, offset, csv_out)
     for x in found:
-        x["feature_gb"], x["file_gb"] = r(x["feature_gb"] or 0), r(x["file_gb"] or 0)
+        x["feature_gb"], x["file_gb"], x["lb_backed_gb"] = r(x["feature_gb"] or 0), r(x["file_gb"] or 0), r(x["lb_backed_gb"])
+        x["lb_share"] = None if x["lb_share"] is None else round(float(x["lb_share"]), 3)
     out = {"edition": "full", "as_of": str(as_of), "total": total, "offset": int(offset or 0), "page": LIST_PAGE, "rows": found,
-           "facets": {"role": _facet(con, "DASH_Account", "role"), "classification": _facet(con, "DASH_Account", "classification"),
+           "facets": {"lifeboat": list(ACCOUNT_LIFEBOAT), "role": _facet(con, "DASH_Account", "role"), "classification": _facet(con, "DASH_Account", "classification"),
                       "projected": _facet(con, "DASH_Account", "projected"), "login": _facet(con, "DASH_Account", "login"),
                       "signin": [l_ for _, l_ in LOGIN_PERIODS] + ["never logged in"], "owns": ["yes", "no"]}}
     if not csv_out:
