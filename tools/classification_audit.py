@@ -117,11 +117,12 @@ def main(argv=None):
     ni = df[df["class"] == "not in Entra"].copy()
     ni["suffix_tamu"] = ni["key"].str.endswith("_tamu")
     ni["email_domain"] = ni["Email"].str.lower().str.split("@").str[-1]
-    ni["addresses_tried"] = ni["EmailsTried"].map(lambda v: len([x for x in str(v).split(",") if x.strip()]))
+    ni["addresses_listed"] = ni["EmailsTried"].map(lambda v: len([x for x in str(v).split(",") if x.strip()]))
     ni["in_lookup"] = ni["EntraID_Status"] != ""
-    ni[["Username", "Name", "Email", "Login Type", "IdP Username", "EmailsTried", "addresses_tried", "suffix_tamu", "email_domain",
+    ni[["Username", "Name", "Email", "Login Type", "IdP Username", "EmailsTried", "addresses_listed", "suffix_tamu", "email_domain",
         "in_lookup", "Last Login Date"]].to_csv(os.path.join(out, "not_in_entra.csv"), index=False)
-    lines += ["## 4. Not in Entra: how they were looked for", "", f"{len(ni)} accounts. "
+    lines += ["## 4. Not in Entra: how they were looked for", "", f"{len(ni)} accounts. Each was searched by its addresses "
+              "(EmailsTried), then by alias and by proxy address (TAMU_AGOL_EntraID.py). "
               f"Missing from the lookup file entirely: {int((~ni['in_lookup']).sum())}.", "",
               "| login type | _tamu suffix | accounts |", "|---|---|---|"]
     lines += [f"| {lt} | {sx} | {k} |" for (lt, sx), k in ni.groupby(["Login Type", "suffix_tamu"]).size().items()]
