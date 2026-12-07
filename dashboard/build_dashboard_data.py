@@ -173,7 +173,7 @@ def main():
     if True:
         q = lambda sql: con.execute(sql).fetchall()
         members_table, items_table = db.newest(con, "OrganizationMembers_"), db.newest(con, "OrganizationItems_")
-        whitelist = {r[0].strip().lower() for r in q("SELECT ID FROM Whitelisted_EntraID_Groups")}
+        whitelist = {i for _, i in db.current_groups(con)}   # the reviewed list (private config), else the table
         entra = {r[0].strip().lower(): r for r in q("SELECT Username, EntraID_Status, Groups, UserDepartment FROM AGOL_EntraID_Status")}
         mqs = {r[0].strip().lower(): r for r in q("SELECT Username, enrolledPrimaryMajor1CollegeName, tamuEduPersonPrimaryMajor, tamuEduPersonDepartmentName FROM AGOL_MQS_Status")}
         have = {c_ for c_, _ in db.columns(con, "AGOL_MQS_Status")}

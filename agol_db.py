@@ -51,6 +51,29 @@ def account_owner_links():
     return links
 
 
+CURRENT_GROUPS_FILE = "current_affiliation_groups.csv"
+
+
+def current_groups(con):
+    """[(group name, group id (lower))] of the Entra groups whose members count as currently affiliated: from
+    AGOL_CONFIG_DIR/current_affiliation_groups.csv, the reviewed list (7 December 2026: kept in the private repository
+    so a change is reviewed and reaches the cluster with the other lookup tables), else the database's
+    Whitelisted_EntraID_Groups table, which it replaces. Columns: Group Name, ID, added_on, said_by."""
+    import csv
+    path = os.path.join(config_dir(), CURRENT_GROUPS_FILE)
+    if os.path.exists(path):
+        out = []
+        for row in csv.DictReader(open(path, encoding="utf-8-sig")):
+            row = {k: (v or "").strip() for k, v in row.items() if k}
+            if row.get("ID"):
+                out.append((row.get("Group Name", ""), row["ID"].lower()))
+        if out:
+            return out
+    if exists(con, "Whitelisted_EntraID_Groups"):
+        return [(str(n), str(i).strip().lower()) for n, i in con.execute('SELECT "Group Name", ID FROM Whitelisted_EntraID_Groups').fetchall()]
+    return []
+
+
 PROTECTED_FILE = "protected_accounts.csv"
 
 

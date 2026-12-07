@@ -18,7 +18,7 @@ import os
 from os import getenv
 from dotenv import load_dotenv
 
-from agol_db import apply_owner_links, connect, exists, protected_accounts, q, read, reports_dir, write
+from agol_db import apply_owner_links, connect, current_groups as db_current_groups, exists, protected_accounts, q, read, reports_dir, write
 from TAMU_AGOL_UserQuotas import collect_table_names
 from TAMU_AGOL_Runs import Run
 
@@ -169,8 +169,8 @@ def Calculate_Delete_Status(delete_status_df, entraid_status_df, empty_users, dr
 
     print ("Calculating delete status for users in DeleteStatus table...")
 
-    whitelisted_groups_df = read(con, f"SELECT * FROM {q(WHITELISTED_ENTRAID_GROUPS_TABLE_NAME)}")
-    whitelisted_group_ids = {str(g).strip().lower() for g in whitelisted_groups_df['ID']}
+    # the reviewed list in the private config (current_affiliation_groups.csv, 7 December 2026), else the table
+    whitelisted_group_ids = {i for _, i in db_current_groups(con)}
 
     lookup = {}
     for r in entraid_status_df.itertuples():

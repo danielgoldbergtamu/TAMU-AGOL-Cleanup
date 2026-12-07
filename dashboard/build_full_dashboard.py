@@ -106,7 +106,8 @@ def main():
         entra_taken = read("SELECT value FROM _meta WHERE key LIKE 'entra_ingested:%'") if db.exists(c, "_meta") else None
         # for the contacts list: each account's Entra groups, the current-affiliation groups' names, the directory's titles
         entra_groups = read("SELECT Username, Groups FROM AGOL_EntraID_Status") if db.exists(c, "AGOL_EntraID_Status") else None
-        affil_groups = read('SELECT * FROM "Whitelisted_EntraID_Groups"') if db.exists(c, "Whitelisted_EntraID_Groups") else None
+        current_groups = db.current_groups(c)   # the reviewed list (private config), else the table
+        affil_groups = pd.DataFrame(current_groups, columns=["Group Name", "ID"]) if current_groups else None
         mqs = read("SELECT Username, title, tamuEduPersonDepartmentName AS directory_department, "
                    "enrolledPrimaryMajor1CollegeName AS directory_college FROM AGOL_MQS_Status") if db.exists(c, "AGOL_MQS_Status") else None
 
@@ -619,7 +620,7 @@ def main():
             name_col = next(c_ for c_ in affil_groups.columns if "name" in c_.lower())
             for gname, gid in zip(affil_groups[name_col], affil_groups["ID"]):
                 low = str(gname).lower()
-                kind = next((k_ for k_, w_ in (("faculty", "faculty"), ("student worker", "studentworker"), ("instructor", "instructor"),
+                kind = next((k_ for k_, w_ in (("retired faculty", "faculty:retired"), ("faculty", "faculty"), ("student worker", "studentworker"), ("instructor", "instructor"),
                                                ("staff", "staff"), ("student", "student"), ("employee", "employee")) if w_ in low), "")
                 if kind:
                     kinds.append((str(gid).strip().lower(), kind))
