@@ -72,7 +72,9 @@ And, around the check:
 - **Every approved item is checked again right before the delete run**, and any that no longer passes is dropped
   from the run (7 December 2026): a new share, a group's members changing or a new map using it do not change the
   item's modified date, so the sweep may not have seen them.
-- Deprecate first: the item is made private and kept in its maps and groups for a week.
+- Deprecate first: the item is made private and kept in its maps and groups for a week. Except for an **unreachable owner** (not in Entra, no
+  supervisor ever recorded, only TAMU addresses, no sign-in for 3 years, fully backed up, nobody current depending on
+  it): their content skips the week and the 30-day notice (CLAUDE.md, "Deleting", rule 2; kubernetes-config#237).
 - Every delete run has a dry run first and a results file naming every item and what happened to it.
 - After a delete, the next run confirms the item is gone from ArcGIS Online and still in the Lifeboat.
 - **Every set has a reason in the deletion ledger** (`tools/delete_ledger.py`; 7 December 2026), and the site's

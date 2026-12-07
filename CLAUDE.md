@@ -33,6 +33,21 @@ These come from the project's experience and are not optional:
    then delete. An approved contract is not a completed backup.
 2. **Deprecate before deleting.** Set an item private first and keep its hooks in maps and
    groups. Give dependants a week to reply. Do not shorten that because a deadline is close.
+   **The one exception is the unreachable owner** (Dan, 7 December 2026; kubernetes-config#237). An account skips the
+   private-and-wait week **and** the 30-day notice only when all of these hold:
+   - **not in Entra** on the newest lookup ("no current affiliation" is not enough: those people can be reached);
+   - **no supervisor ever recorded** for them (`HIST_Supervisors`);
+   - **cannot be contacted**: every address on the account is a TAMU address, and none of them is in Entra (an outside
+     address such as Gmail could still reach them, so the account takes the normal path);
+   - **no sign-in for 3 years** (an account that never signed in: created at least 3 years ago). This is a guard
+     against a lookup miss "for now"; Dan expects to drop it once the old data is cleaned out;
+   - **fully backed up**: the Lifeboat account check is complete (every item confirmed, every group it owns in the
+     Lifeboat), rerun just before the live run;
+   - **nobody current depends on it**: no item of a current owner uses its items, and none of its items is shared to
+     a group with a current member.
+
+   Every other account goes private first and waits the week. The dry run, protected list, ledger record and the
+   approval in chat for each run (rules 4 and 5) apply to this path too.
 3. **Empty accounts are the exception.** An account with no items and no groups has nothing to
    back up, and an SSO account is recreated at its next login. These can be removed without the
    backup, after a fresh snapshot.
