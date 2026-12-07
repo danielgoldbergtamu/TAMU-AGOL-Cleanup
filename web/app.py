@@ -265,7 +265,7 @@ def list_data(request: Request, kind: str, format: str = "json", sort: str = "fe
               q: str = "", classification: str = "", login: str = "", signin: str = "", role: str = "", owns: str = "",
               projected: str = "", item_type: str = "", owner_status: str = "", viewed: str = "", share: str = "", tier: str = "",
               lifeboat: str = "", kind_: str = Query("", alias="type"), reason: str = "", release: str = "", held: str = "",
-              egroup: str = "", egroup_state: str = "", current: str = "", named_only: str = ""):
+              egroup: str = "", egroup_state: str = "", current: str = "", named_only: str = "", groups: str = ""):
     """Every account (kind=accounts) or item (kind=items), filtered and sorted, a page at a time, or with format=csv
     every matching row as a file (full edition only; 7 December 2026). Read-only."""
     require_user(request)
@@ -279,7 +279,7 @@ def list_data(request: Request, kind: str, format: str = "json", sort: str = "fe
         if kind == "accounts":
             data = queries.account_list(cur, True, q=q, classification=classification, login=login, signin=signin, role=role,
                                         owns=owns, projected=projected, lifeboat=lifeboat, sort=sort, desc=desc, offset=offset, csv_out=as_csv,
-                                        egroup=egroup, egroup_state=egroup_state)
+                                        egroup=egroup, egroup_state=egroup_state, groups=groups)
         elif kind == "entragroups":   # every Entra group, with its members now and lost (kubernetes-config#234)
             data = queries.entra_group_list(cur, True, q=q, current=current, named_only=named_only, sort=sort, desc=desc,
                                             offset=offset, csv_out=as_csv)

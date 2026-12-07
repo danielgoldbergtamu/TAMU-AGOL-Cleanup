@@ -557,7 +557,7 @@ def _facet(con, table, col):
 
 
 def account_list(con, named, q="", classification="", login="", signin="", role="", owns="", projected="", lifeboat="",
-                 sort="feature_gb", desc=True, offset=0, csv_out=False, egroup="", egroup_state=""):
+                 sort="feature_gb", desc=True, offset=0, csv_out=False, egroup="", egroup_state="", groups=""):
     """Every account (full edition only), filtered and sorted: name, NetID, account or email (q), Entra classification,
     login type, last sign-in period, role, owns content (yes/no), projected status, and how many of its items have a
     confirmed Lifeboat backup (lifeboat: one of ACCOUNT_LIFEBOAT)."""
@@ -582,6 +582,8 @@ def account_list(con, named, q="", classification="", login="", signin="", role=
         params.append(signin)
     if owns in ("yes", "no"):
         where.append("COALESCE(a.items, 0) > 0" if owns == "yes" else "COALESCE(a.items, 0) = 0")
+    if groups in ("yes", "no"):   # owns groups (Dan, 7 December 2026): an account that owns groups needs them dealt with first
+        where.append("COALESCE(a.groups_owned, 0) > 0" if groups == "yes" else "COALESCE(a.groups_owned, 0) = 0")
     if lifeboat in ACCOUNT_LIFEBOAT:
         where.append(ACCOUNT_LIFEBOAT[lifeboat])
     if egroup and has(con, "ENTRA_Membership"):   # members of one Entra group, now or who have lost it (kubernetes-config#234)
@@ -613,7 +615,7 @@ def account_list(con, named, q="", classification="", login="", signin="", role=
                       "signin": [l_ for _, l_ in LOGIN_PERIODS] + ["never logged in"]
                       + [str(y) for (y,) in con.execute("SELECT DISTINCT year(TRY_CAST(last_login AS DATE)) AS y FROM DASH_Account "
                                                         "WHERE y IS NOT NULL ORDER BY y DESC").fetchall()],
-                      "owns": ["yes", "no"]}}
+                      "owns": ["yes", "no"], "groups": ["yes", "no"]}}
     if not csv_out:
         out.update(lookups(con, [x["user"] for x in found] + [x["supervisor"] for x in found]))
     return out
