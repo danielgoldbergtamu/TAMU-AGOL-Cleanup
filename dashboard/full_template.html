@@ -1341,7 +1341,7 @@ function accountList() {
   ], [
     { k: "q", label: "Search", text: "name, NetID, account or email" },
     { k: "classification", label: "Classification", show: v => SHOWN[v] || v },
-    { k: "projected", label: "Projected" }, { k: "signin", label: "Last sign-in" },
+    { k: "projected", label: "Projected" }, { k: "signin", label: "Last sign-in", show: v => /^\d{4}$/.test(v) ? `in ${v}` : v },
     { k: "role", label: "Role" }, { k: "login", label: "Login" }, { k: "owns", label: "Owns content" },
     { k: "lifeboat", label: "Lifeboat backup" },
   ], "feature_gb");

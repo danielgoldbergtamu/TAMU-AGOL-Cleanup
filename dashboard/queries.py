@@ -565,7 +565,10 @@ def account_list(con, named, q="", classification="", login="", signin="", role=
         if v:
             where.append(f"{col} = ?")
             params.append(v)
-    if signin:
+    if signin.isdigit():   # a calendar year (Dan, 7 December 2026: "all accounts who last signed in in 2014")
+        where.append("year(TRY_CAST(a.last_login AS DATE)) = ?")
+        params.append(int(signin))
+    elif signin:
         where.append(f"({period}) = ?")
         params.append(signin)
     if owns in ("yes", "no"):
@@ -595,7 +598,10 @@ def account_list(con, named, q="", classification="", login="", signin="", role=
     out = {"edition": "full", "as_of": str(as_of), "total": total, "offset": int(offset or 0), "page": LIST_PAGE, "rows": found,
            "facets": {"lifeboat": list(ACCOUNT_LIFEBOAT), "role": _facet(con, "DASH_Account", "role"), "classification": _facet(con, "DASH_Account", "classification"),
                       "projected": _facet(con, "DASH_Account", "projected"), "login": _facet(con, "DASH_Account", "login"),
-                      "signin": [l_ for _, l_ in LOGIN_PERIODS] + ["never logged in"], "owns": ["yes", "no"]}}
+                      "signin": [l_ for _, l_ in LOGIN_PERIODS] + ["never logged in"]
+                      + [str(y) for (y,) in con.execute("SELECT DISTINCT year(TRY_CAST(last_login AS DATE)) AS y FROM DASH_Account "
+                                                        "WHERE y IS NOT NULL ORDER BY y DESC").fetchall()],
+                      "owns": ["yes", "no"]}}
     if not csv_out:
         out.update(lookups(con, [x["user"] for x in found] + [x["supervisor"] for x in found]))
     return out
