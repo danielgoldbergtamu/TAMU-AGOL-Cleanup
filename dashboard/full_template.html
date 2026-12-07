@@ -392,7 +392,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
       Select a group to see everyone in it.</p>
     <div class="listform"><label>Show <select id="av-groups-show"><option value="all">all, held now first</option><option value="now">held now</option><option value="current">current-affiliation groups held now</option><option value="lost">left</option></select></label></div>
     <div class="tw" id="av-groups"></div></div>
-  <div class="card"><h3 id="av-items-h">Items</h3><p class="note">Select an item to open it in ArcGIS Online (sign-in needed). Tick items to add them to the delete batch.</p>
+  <div class="card"><h3 id="av-items-h">Items</h3><p class="note">Select an item's title to open it in ArcGIS Online (sign-in needed); "details" and "audit trail" open its backup check on this site. Tick items to add them to the delete batch.</p>
     <div class="selsum" id="av-sel"></div><div class="tw" id="av-items"></div></div>
 </section>
 <section class="panel stack" id="changeview" hidden aria-live="polite">
@@ -955,7 +955,8 @@ function batchView() {
     const rm = r => `<button type="button" class="pill fbtn" data-rm="${esc(kind === "items" ? r.item_id : r.key)}">remove</button>`;
     const added = r => esc(String(r.added_to_batch).slice(0, 16).replace("T", " ")) + `<br><span class="muted small">${esc(r.from_page || "")}</span>`;
     table(`#batch-${kind}`, kind === "items"
-      ? [{ h: "Item", f: r => `${itemLink(r.item_id, r.title)}<br><span class="muted small">${esc(r.item_type)}</span>`, w: 1 }, { h: "Owner", f: r => who(r.owner, "", true, true), w: 1 },
+      ? [{ h: "Item", f: r => `${itemLink(r.item_id, r.title)}<br><span class="muted small">${esc(r.item_type)}</span>`, w: 1 },
+         { h: "Backup check", f: r => bkLinks(r.item_id, !!r.lifeboat_backup) },  /* only checked items can be in the batch */ { h: "Owner", f: r => who(r.owner, "", true, true), w: 1 },
          { h: "Owner status", f: r => r.owner_status ? pill(r.owner_status) : "" }, { h: "Shared", f: r => esc(r.share || "") }, { h: "Year", n: 1, k: "backup_year" },
          { h: "Feature", n: 1, f: r => gb(r.feature_gb) }, { h: "File", n: 1, f: r => gb(r.file_gb) }, { h: "Added", f: added }, { h: "", f: rm }]
       : [{ h: "Account", f: r => who(r.user, "", false), w: 1 }, { h: "Classification", f: r => r.classification ? pill(r.classification) : "" },
@@ -1035,8 +1036,24 @@ function backupDetail(id) {
     ${det ? `<h4>What differs</h4><dl>${det}</dl>` : ""}
     ${groups ? `<h4>Groups it is shared with</h4>${groups}` : ""}
     <h4>Evidence (the audit trail)</h4><div id="bk-evidence"><p class="muted">Loading…</p></div>`;
-  backupEvidence(id);
+  const loaded = backupEvidence(id);
   box.scrollIntoView({ behavior: "smooth", block: "start" });
+  return loaded;
+}
+const bkLinks = (id, checked) => !checked && ["", "unchecked"].includes(lbState(id)) ? '<span class="muted small">not checked yet</span>'
+  : `<a href="#bk:${encodeURIComponent(id)}">details</a> &middot; <a href="#bk:${encodeURIComponent(id)}:ev">audit trail</a>`;
+/* An item's backup details from anywhere on the site (Dan, 7 December 2026: links from an account's items "to the
+   content details page in our own site, and a link straight to the audit details"): #bk:<item id>, or #bk:<item id>:ev
+   for its evidence. */
+async function backupItem(id, ev) {
+  await backupView();
+  if (!BK.data || !BK.data.items.some(x => x.item_id === id)) {
+    const box = $("#bk-detail"); box.hidden = false;
+    box.innerHTML = `<h3>${esc(id)}</h3><p class="muted">The Lifeboat sweep has not checked this item yet, so it has no backup details or evidence. Items reach this page as the sweep's batches are handed over and the site is rebuilt.</p>`;
+    box.scrollIntoView({ block: "start" }); return;
+  }
+  await backupDetail(id);
+  if (ev) $("#bk-evidence").scrollIntoView({ block: "start" });
 }
 
 /* One view at a time: each section is its own page, chosen from the section bar or a link (#review, #u3, ...). */
@@ -1155,6 +1172,11 @@ function route() {
     document.querySelectorAll("section.panel").forEach(s => { s.hidden = s.id !== "groupview"; });
     document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#removals"));
     renderGroup(h.slice(4)); scrollTo(0, 0); return;
+  }
+  if (h.startsWith("bk:") && D.edition === "full") {
+    document.querySelectorAll("section.panel").forEach(s => { s.hidden = s.id !== "backup"; });
+    document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#backup"));
+    const [id, ev] = h.slice(3).split(":"); backupItem(id, ev === "ev"); return;
   }
   if (h.startsWith("a:") && hasAccountPage(h.slice(2))) {
     document.querySelectorAll("section.panel").forEach(s => { s.hidden = s.id !== "acctview"; });
@@ -1857,7 +1879,8 @@ async function renderAccount(key) {
   const chosen = new Set();
   table("#av-items", [{ h: "", f: x => `<input type="checkbox" class="av-pick" value="${esc(x[0])}" aria-label="Select ${esc(x[1])}"${chosen.has(x[0]) ? " checked" : ""}>` },
     { h: "Item", f: x => itemLink(x[0], x[1]), w: 1 }, { h: "Type", f: x => esc(x[2]) }, { h: "Feature", n: 1, f: x => gb(x[3]) }, { h: "File", n: 1, f: x => gb(x[4]) },
-    { h: "Sharing", f: x => esc(x[5]) }, { h: "Last viewed", f: x => x[6] || '<span class="muted">never</span>' }, { h: "Created", f: x => esc(x[7]) }], its);
+    { h: "Sharing", f: x => esc(x[5]) }, { h: "Last viewed", f: x => x[6] || '<span class="muted">never</span>' }, { h: "Created", f: x => esc(x[7]) },
+    { h: "Backup check", f: x => bkLinks(x[0]) }], its);
   avBatch(key, a, its, chosen);
 }
 
