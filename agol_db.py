@@ -52,6 +52,12 @@ def account_owner_links():
 
 
 CURRENT_GROUPS_FILE = "current_affiliation_groups.csv"
+# Groups that count as current by their name, at every campus and agency (the maintainer, 7 December 2026, deciding
+# kubernetes-config#249: "employee:*:active, member:instructor:current/future and student:enrolled are all groups
+# that should be considered active"). The reviewed list named them only for some campuses, so Galveston instructors,
+# TEES graduate assistants and AgriLife student workers were counted as having left. affiliate:* groups never match.
+CURRENT_GROUP_PATTERNS = (r"^Affiliation - employee:[^:@]+:active@", r"^Affiliation - member:instructor:(current|future)@",
+                          r"^Affiliation - student:enrolled:[^@]*@")
 
 
 def current_groups(con):
@@ -60,18 +66,26 @@ def current_groups(con):
     so a change is reviewed and reaches the cluster with the other lookup tables), else the database's
     Whitelisted_EntraID_Groups table, which it replaces. Columns: Group Name, ID, added_on, said_by."""
     import csv
+    import re
+    out = []
     path = os.path.join(config_dir(), CURRENT_GROUPS_FILE)
     if os.path.exists(path):
-        out = []
         for row in csv.DictReader(open(path, encoding="utf-8-sig")):
             row = {k: (v or "").strip() for k, v in row.items() if k}
             if row.get("ID"):
                 out.append((row.get("Group Name", ""), row["ID"].lower()))
-        if out:
-            return out
-    if exists(con, "Whitelisted_EntraID_Groups"):
-        return [(str(n), str(i).strip().lower()) for n, i in con.execute('SELECT "Group Name", ID FROM Whitelisted_EntraID_Groups').fetchall()]
-    return []
+    if not out and exists(con, "Whitelisted_EntraID_Groups"):
+        out = [(str(n), str(i).strip().lower()) for n, i in con.execute('SELECT "Group Name", ID FROM Whitelisted_EntraID_Groups').fetchall()]
+    # and every group whose name matches CURRENT_GROUP_PATTERNS, by the names the Entra lookups have recorded
+    have = {i for _, i in out}
+    for table, gid, name in (("HIST_EntraGroupNames", "GroupId", "Name"), ("ENTRA_Group", "group_id", "name")):
+        if exists(con, table):
+            for n, i in con.execute(f"SELECT DISTINCT {name}, {gid} FROM {table}").fetchall():
+                i = str(i or "").strip().lower()
+                if i and i not in have and any(re.match(p, str(n or "")) for p in CURRENT_GROUP_PATTERNS):
+                    out.append((str(n), i))
+                    have.add(i)
+    return out
 
 
 PROTECTED_FILE = "protected_accounts.csv"

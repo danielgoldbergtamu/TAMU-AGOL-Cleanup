@@ -29,3 +29,18 @@ cannot be contacted**. Eventually they leave Entra altogether.
 | `employee:nca:active@tamus.edu` | an active non-compensated appointment | **yes** (decided 1A) | yes | <!-- group names, not people: leak-check: allow -->
 
 The last four were missing from the reviewed list for campuses other than the main one (kubernetes-config#249).
+
+## Current by name, at every campus (the maintainer, 7 December 2026)
+
+> employee:*:active, member:instructor:current/future and student:enrolled are all groups that should be considered active.
+
+So besides the reviewed list, every group named like one of these counts as current, at any campus or agency
+(`CURRENT_GROUP_PATTERNS` in `agol_db.py`, used by `current_groups()`):
+
+- `Affiliation - employee:<role>:active@<any>` (faculty, staff, student worker, graduate assistant, non-compensated, ...)
+- `Affiliation - member:instructor:current@<any>` and `...:future@<any>`
+- `Affiliation - student:enrolled:<any>@<any>` (current and future terms)
+
+`affiliate:*` groups never count by name, even when they say "active" (for example `affiliate:compass-usa:active`).
+On the lookup of 7 December 2026 the patterns added 59 groups to the reviewed 14, and moved 22 accounts from "no
+current affiliation" to current.
