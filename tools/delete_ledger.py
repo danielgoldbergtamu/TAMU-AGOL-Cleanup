@@ -40,7 +40,8 @@ import duckdb
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
 
-# the reasons a set may be removed for (draft in #230; the maintainer settles the list)
+# the reasons a set may be removed for: accepted by the maintainer, 7 December 2026 ("fine as they are. We can continue
+# to grow them as we go through more and more cases"). Add a code here when a new kind of case comes up.
 REASONS = {
     "departed-backed-up": "Owner has left the university, and every item is confirmed in the Lifeboat",
     "empty-account": "Account with no items and no groups (CLAUDE.md, Deleting, rule 3)",
