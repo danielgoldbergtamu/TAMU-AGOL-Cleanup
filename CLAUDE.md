@@ -93,6 +93,13 @@ and protected accounts are left out. The dry run needs `--serve`; each live run 
 --confirm <id>` shares again as recorded and enables again, and is recorded too. `delete_ledger.py list` shows every set
 and run.
 
+**Large sets run in batches** (the scale-up, decided 7 December 2026, 2A: every account not in Entra). For an accounts
+set the live run reads from ArcGIS Online only the items the newest item report in `--serve` shows shared with the
+organization or the public (each read again before it changes; `--all-items` reads every item instead, which catches
+items shared since the report). Each run stops at `--cap` changes; running it again skips what earlier runs of the set did
+and carries on. `undo --set <id> --all-runs --confirm <id>` undoes every run of the set, newest first. An account already
+disabled, or an item already private, before the set is recorded as "unchanged" and is never enabled or shared by an undo.
+
 ## Supervisors are captured while they still can be
 
 **Before a departed person's content is removed, their supervisor is the one told to collect
