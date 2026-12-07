@@ -374,7 +374,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
 <section class="panel stack" id="acctview" hidden aria-live="polite">
   <div class="card"><p class="crumbs"><a href="#users">Largest owners</a> &rsaquo; account</p>
   <h2 id="av-title"></h2><p class="lede" id="av-lede"></p>
-  <div class="tiles" id="av-tiles"></div></div>
+  <div class="tiles" id="av-tiles"></div><div class="selsum" id="av-batch"></div></div>
   <div class="card"><h3>Details</h3><div class="tw" id="av-details"></div></div>
   <div class="card" id="av-others-block"><h3>Other accounts of the same person</h3><div class="tw" id="av-others"></div></div>
   <div class="card" id="av-lb-block" hidden><h3>Lifeboat verification</h3>
@@ -392,7 +392,8 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
       Select a group to see everyone in it.</p>
     <div class="listform"><label>Show <select id="av-groups-show"><option value="all">all, held now first</option><option value="now">held now</option><option value="current">current-affiliation groups held now</option><option value="lost">left</option></select></label></div>
     <div class="tw" id="av-groups"></div></div>
-  <div class="card"><h3 id="av-items-h">Items</h3><p class="note">Select an item to open it in ArcGIS Online (sign-in needed).</p><div class="tw" id="av-items"></div></div>
+  <div class="card"><h3 id="av-items-h">Items</h3><p class="note">Select an item to open it in ArcGIS Online (sign-in needed). Tick items to add them to the delete batch.</p>
+    <div class="selsum" id="av-sel"></div><div class="tw" id="av-items"></div></div>
 </section>
 <section class="panel stack" id="changeview" hidden aria-live="polite">
   <div class="card"><p class="crumbs"><a href="#changes">Changes</a> &rsaquo; accounts</p>
@@ -886,7 +887,7 @@ function bkSelSync() {
   $("#bk-sel").innerHTML = `<b>${n(rows.length)} selected</b>${rows.length ? ` &middot; feature ${gb(bkSum(rows, 0))} &middot; file ${gb(bkSum(rows, 1))} &middot; `
       + Object.entries(by).map(([s, k]) => `${n(k)} ${esc(s)}`).join(", ") : ' <span class="muted">Tick items below, or select every one shown.</span>'}
     <div><button type="button" data-a="shown">Select all ${n(shown.length)} shown</button><button type="button" data-a="clear"${rows.length ? "" : " disabled"}>Clear selection</button>`
-    + `<button type="button" data-a="add"${rows.length ? "" : " disabled"}>Add selected to the delete batch</button> <a href="#batch">Delete batch (${n(batchCount())})</a></div>`;
+    + `<button type="button" data-a="add"${rows.length ? "" : " disabled"}>Add selected items to the delete batch</button> <a href="#batch">Delete batch (${n(batchCount())})</a></div>`;
   const box = $("#bk-sel");
   box.querySelector('[data-a="shown"]').onclick = () => { shown.forEach(r => BK.chosen.add(r.item_id)); bkTicks(); bkSelSync(); };
   box.querySelector('[data-a="clear"]').onclick = () => { BK.chosen.clear(); bkTicks(); bkSelSync(); };
@@ -1568,10 +1569,10 @@ function serverList(id, kind, cols, filters, sort, opts = {}) {
     if (!sel) return;
     const box = $(`#${id}-sel`), rows = [...L.chosen.values()];
     box.hidden = false;
-    box.innerHTML = `<b>${n(rows.length)} selected</b>${rows.length ? sel.summary(rows) : ' <span class="muted">Tick accounts below, or select every one that matches the filters.</span>'}
+    box.innerHTML = `<b>${n(rows.length)} selected</b>${rows.length ? sel.summary(rows) : ` <span class="muted">Tick ${kind} below, or select every one that matches the filters.</span>`}
       <div><button type="button" data-a="all">Select all ${n(L.total || 0)} that match</button><button type="button" data-a="clear"${rows.length ? "" : " disabled"}>Clear selection</button>`
       + `<button type="button" data-a="csv"${rows.length ? "" : " disabled"}>Download CSV of selected</button>`
-      + (sel.add ? `<button type="button" data-a="batch"${rows.length ? "" : " disabled"}>Add selected to the delete batch</button> <a href="#batch">Delete batch (${n(batchCount())})</a>` : "") + `</div>`;
+      + (sel.add ? `<button type="button" data-a="batch"${rows.length ? "" : " disabled"}>Add selected ${kind} to the delete batch</button> <a href="#batch">Delete batch (${n(batchCount())})</a>` : "") + `</div>`;
     if (sel.add) box.querySelector('[data-a="batch"]').onclick = () => { sel.add(rows); L.chosen.clear(); selSync(); ticks(); };
     box.querySelector('[data-a="clear"]').onclick = () => { L.chosen.clear(); selSync(); ticks(); };
     box.querySelector('[data-a="csv"]').onclick = () => rowsCsv(`agol-${kind}-selected_${new Date().toISOString().slice(0, 10)}.csv`, [...L.chosen.values()]);
@@ -1853,8 +1854,43 @@ async function renderAccount(key) {
   }
   const its = A ? A.items : (D.acct_items || {})[key] || [];
   $("#av-items-h").textContent = a.items > its.length ? `Items (largest ${n(its.length)} of ${n(a.items)})` : `Items (${n(its.length)})`;
-  table("#av-items", [{ h: "Item", f: x => itemLink(x[0], x[1]), w: 1 }, { h: "Type", f: x => esc(x[2]) }, { h: "Feature", n: 1, f: x => gb(x[3]) }, { h: "File", n: 1, f: x => gb(x[4]) },
+  const chosen = new Set();
+  table("#av-items", [{ h: "", f: x => `<input type="checkbox" class="av-pick" value="${esc(x[0])}" aria-label="Select ${esc(x[1])}"${chosen.has(x[0]) ? " checked" : ""}>` },
+    { h: "Item", f: x => itemLink(x[0], x[1]), w: 1 }, { h: "Type", f: x => esc(x[2]) }, { h: "Feature", n: 1, f: x => gb(x[3]) }, { h: "File", n: 1, f: x => gb(x[4]) },
     { h: "Sharing", f: x => esc(x[5]) }, { h: "Last viewed", f: x => x[6] || '<span class="muted">never</span>' }, { h: "Created", f: x => esc(x[7]) }], its);
+  avBatch(key, a, its, chosen);
+}
+
+/* Adding to the delete batch from an account's page (Dan, 7 December 2026: "an add to delete set button on the user
+   account details page, and a checkbox to add one or more layers to a delete set from the list of layers on an
+   account's details"). The same rules as the Accounts and Content pages: an account that is not current and not
+   protected; items with a confirmed Lifeboat backup whose owner is not current. */
+function avBatch(key, a, its, chosen) {
+  const current = a.classification === "current", backed = its.filter(x => lbState(x[0]) === "confirmed").length;
+  const acctWhy = current ? "the owner is current" : a.protected ? "the account is protected" : "";
+  $("#av-batch").innerHTML = `<button type="button" id="av-add-acct"${acctWhy ? " disabled" : ""}>Add this account to the delete batch</button>`
+    + ` <span class="muted small">${acctWhy ? `Not offered: ${esc(acctWhy)}.` : `${n(backed)} of ${n(its.length)} listed items backed up.`}</span> <a href="#batch">Delete batch (${n(batchCount())})</a>`;
+  $("#av-add-acct").onclick = () => { batchAdd("accounts", [a], () => acctWhy, () => ({ key, user: a.user, classification: a.classification,
+    last_login: a.last_login, items: a.items, lb_items: its.length, lb_backed: backed, feature_gb: a.feature_gb, file_gb: a.file_gb,
+    groups_owned: a.groups_owned, protected: a.protected || "", from_page: "Account" })); avBatch(key, a, its, chosen); };
+  const sel = () => {
+    const rows = its.filter(x => chosen.has(x[0]));
+    $("#av-sel").innerHTML = `<b>${n(rows.length)} selected</b> <button type="button" data-a="all">Select all ${n(its.length)}</button>`
+      + `<button type="button" data-a="clear"${rows.length ? "" : " disabled"}>Clear selection</button>`
+      + `<button type="button" data-a="add"${rows.length ? "" : " disabled"}>Add selected items to the delete batch</button>`;
+    const box = $("#av-sel"), ticks = () => $("#av-items").querySelectorAll("input.av-pick").forEach(c => { c.checked = chosen.has(c.value); });
+    box.querySelector('[data-a="all"]').onclick = () => { its.forEach(x => chosen.add(x[0])); ticks(); sel(); };
+    box.querySelector('[data-a="clear"]').onclick = () => { chosen.clear(); ticks(); sel(); };
+    box.querySelector('[data-a="add"]').onclick = () => {
+      batchAdd("items", rows, x => lbState(x[0]) !== "confirmed" ? `Lifeboat: ${(LB_FLAG[lbState(x[0])] || ["not checked"])[0]}` : current ? "owner current" : "",
+        x => ({ item_id: x[0], title: x[1], item_type: x[2], owner: a.user, owner_status: a.classification, backup_year: String(x[7] || "").slice(0, 4),
+                feature_gb: x[3], file_gb: x[4], share: x[5], standing: "", lifeboat_backup: lbState(x[0]),
+                lifeboat_checked: ((D.lifeboat || {})[x[0]] || [])[1] || "", from_page: "Account" }));
+      chosen.clear(); ticks(); sel(); avBatch(key, a, its, chosen);
+    };
+  };
+  $("#av-items").onchange = e => { const c = e.target.closest("input.av-pick"); if (!c) return; c.checked ? chosen.add(c.value) : chosen.delete(c.value); sel(); };
+  sel();
 }
 
 /* The accounts behind one row of the Proposed removals table. The summary's group names are matched to each
