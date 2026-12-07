@@ -138,6 +138,7 @@ a.pill.fbtn.on { color: var(--current); border-color: currentColor; box-shadow: 
 .pill.in-use, .pill.year-not-restored { color: var(--warn); border-color: currentColor; }
 .pill.backup-failed { color: var(--limit); border-color: currentColor; }
 .bk-ok { color: var(--ok); } .bk-bad { color: var(--limit); font-weight: 600; }
+#backup.bk-single > .card:not(#bk-detail) { display: none; }   /* an item's own page: #bk:<item id> */
 .bk-detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
 .bk-detail dt { color: var(--ink-2); } .bk-detail dd { margin: 0; overflow-wrap: anywhere; }
 .statuses { border: 1px solid var(--line); padding: 12px 14px; margin-bottom: 16px; }
@@ -867,7 +868,7 @@ async function backupView() {
     const c = e.target; if (!c.classList || !c.classList.contains("bk-sel")) return;
     c.checked ? BK.chosen.add(c.value) : BK.chosen.delete(c.value); bkSelSync();
   });
-  bkBatchDraw();
+  bkSelSync();
   const pct = (a, b) => b ? `${Math.round(100 * a / b)}%` : "";
   table("#bk-coverage", [{ h: "Year", n: 1, k: "year" }, { h: "Restored", f: v => v.restored ? "yes" : '<span class="muted">not yet</span>' },
     { h: "Items", n: 1, f: v => n(v.items) }, { h: "Checked", n: 1, f: v => `${n(v.checked)} <span class="muted small">${pct(v.checked, v.items)}</span>` },
@@ -1013,7 +1014,7 @@ async function backupEvidence(id) {
   $("#bk-ev-json").onclick = e => { e.preventDefault(); const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(X, null, 2)], { type: "application/json" })); a.download = `evidence_${id}.json`; a.click(); };
 }
-function backupDetail(id) {
+function backupDetail(id, single) {
   const r = BK.data.items.find(x => x.item_id === id); if (!r) return;
   const tests = Object.entries(r.tests).filter(([, v]) => v !== null)
     .map(([t, v]) => `<tr><td>${esc(BK_TESTS[t] || t)}</td><td>${v ? '<span class="bk-ok">passed</span>' : '<span class="bk-bad">failed</span>'}</td></tr>`).join("");
@@ -1023,7 +1024,8 @@ function backupDetail(id) {
     + (g.members.length ? `<div class="tw"><table><thead><tr><th>Member</th><th>Status</th></tr></thead><tbody>${g.members.map(([m, st]) => `<tr><td>${who(m, "", true, true)}</td><td>${clsPill(st, m)}</td></tr>`).join("")}</tbody></table></div>` : "")).join("");
   const box = $("#bk-detail");
   box.hidden = false;
-  box.innerHTML = `<h3>${itemLink(r.item_id, r.title)} ${pill(r.standing)}</h3>
+  box.innerHTML = (single ? `<p class="crumbs"><a href="#backup">Backup check</a> &rsaquo; item &middot; <a href="#a:${encodeURIComponent((r.owner || "").trim().toLowerCase())}">its owner's account</a></p>` : "")
+    + `<h3>${itemLink(r.item_id, r.title)} ${pill(r.standing)}</h3>
     <dl><dt>Type</dt><dd>${esc(r.item_type)}</dd><dt>Created, modified</dt><dd>${esc(r.created.slice(0, 10))}, ${esc(r.modified.slice(0, 10))}</dd>
     <dt>Size</dt><dd>feature ${gb(r.size[0])}, file ${gb(r.size[1])}</dd>
     <dt>Owner</dt><dd>${who(r.owner, "", true, true)} ${clsPill(r.owner_status, r.owner)}${r.owner_projected ? " " + pill(r.owner_projected) : ""}${r.owner_protected ? ` <b>protected:</b> ${esc(r.owner_protected)}` : ""}</dd>
@@ -1037,7 +1039,7 @@ function backupDetail(id) {
     ${groups ? `<h4>Groups it is shared with</h4>${groups}` : ""}
     <h4>Evidence (the audit trail)</h4><div id="bk-evidence"><p class="muted">Loading…</p></div>`;
   const loaded = backupEvidence(id);
-  box.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (!single) box.scrollIntoView({ behavior: "smooth", block: "start" });
   return loaded;
 }
 const bkLinks = (id, checked) => !checked && ["", "unchecked"].includes(lbState(id)) ? '<span class="muted small">not checked yet</span>'
@@ -1046,14 +1048,17 @@ const bkLinks = (id, checked) => !checked && ["", "unchecked"].includes(lbState(
    content details page in our own site, and a link straight to the audit details"): #bk:<item id>, or #bk:<item id>:ev
    for its evidence. */
 async function backupItem(id, ev) {
+  // the item alone, at the top: below the long list it was out of sight (Dan, 7 December 2026: the links "just take
+  // me to the main backup page")
+  $("#backup").classList.add("bk-single"); scrollTo(0, 0);
+  const box = $("#bk-detail"); box.hidden = false; box.innerHTML = '<p class="muted">Loading…</p>';
   await backupView();
   if (!BK.data || !BK.data.items.some(x => x.item_id === id)) {
-    const box = $("#bk-detail"); box.hidden = false;
-    box.innerHTML = `<h3>${esc(id)}</h3><p class="muted">The Lifeboat sweep has not checked this item yet, so it has no backup details or evidence. Items reach this page as the sweep's batches are handed over and the site is rebuilt.</p>`;
-    box.scrollIntoView({ block: "start" }); return;
+    box.innerHTML = `<p class="crumbs"><a href="#backup">Backup check</a> &rsaquo; item</p><h3>${esc(id)}</h3><p class="muted">The Lifeboat sweep has not checked this item yet, so it has no backup details or evidence. Items reach this page as the sweep's batches are handed over and the site is rebuilt.</p>`;
+    return;
   }
-  await backupDetail(id);
-  if (ev) $("#bk-evidence").scrollIntoView({ block: "start" });
+  await backupDetail(id, true);
+  if (ev) $("#bk-evidence").scrollIntoView({ block: "start" }); else scrollTo(0, 0);
 }
 
 /* One view at a time: each section is its own page, chosen from the section bar or a link (#review, #u3, ...). */
@@ -1163,6 +1168,7 @@ function removedList() {
 const REDRAW = { removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
+  $("#backup")?.classList.remove("bk-single");
   if (h.startsWith("chg:") && D.edition === "full") {
     document.querySelectorAll("section.panel").forEach(s => { s.hidden = s.id !== "changeview"; });
     document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#changes"));
