@@ -502,5 +502,132 @@ def students(con, named):
             **lookups(con, [c["username"] for c in changes])}
 
 
+
+# Every account and every item, to sort, filter and review (Dan, 7 December 2026: "display the actual accounts on the
+# account page", "the actual content on the content page", "sort the users and the content to review them"). Sorted,
+# filtered and paged here, as there are some 13,000 accounts and 150,000 items; the CSV holds every matching row.
+# The sign-in and view periods are the Accounts and Content pages' own (build_full_dashboard.py), counted from the
+# newest snapshot's date, so a count on those pages and the list it opens agree.
+LIST_PAGE = 100
+LOGIN_PERIODS = [(90, "within 90 days"), (365, "90 days - 1 year"), (730, "1-2 years"), (10 ** 6, "over 2 years")]
+VIEW_PERIODS = [(365, "within 1 year"), (730, "1-2 years"), (1825, "2-5 years"), (10 ** 6, "over 5 years")]
+# sort name -> an expression on the listing's own columns
+ACCOUNT_SORTS = {"feature_gb": "feature_gb", "user": "lower(user)", "name": "lower(name)", "classification": "classification",
+                 "login": "login", "role": "role", "unit": "unit", "sub_unit": "sub_unit", "last_login": "TRY_CAST(last_login AS DATE)",
+                 "joined": "TRY_CAST(joined AS DATE)", "items": "items", "file_gb": "file_gb", "groups_owned": "groups_owned",
+                 "projected": "projected", "group": '"group"'}
+ITEM_SORTS = {"feature_gb": "feature_gb", "title": "lower(title)", "item_type": "item_type", "owner": "lower(owner)",
+              "owner_status": "owner_status", "created": "created", "modified": "modified", "last_viewed": "last_viewed",
+              "file_gb": "file_gb", "share": "share", "tier": "tier", "lifeboat": "lifeboat"}
+
+
+def _period(expr, as_of, edges, never):
+    """The CASE that puts a date in its period, as build_full_dashboard.bucket_days does."""
+    days = f"date_diff('day', {expr}, DATE '{as_of}')"
+    whens = " ".join(f"WHEN {days} <= {limit} THEN '{label}'" for limit, label in edges[:-1])
+    return f"CASE WHEN {expr} IS NULL THEN '{never}' {whens} ELSE '{edges[-1][1]}' END"
+
+
+def _listing(con, base, params, sorts, sort, desc, offset, csv_out):
+    """(total, rows) of a listing: one page of LIST_PAGE, or every row for the CSV."""
+    order = sorts.get(sort) or next(iter(sorts.values()))
+    sql = f"SELECT * FROM ({base}) ORDER BY {order} {'DESC' if desc else 'ASC'} NULLS LAST"
+    total = con.execute(f"SELECT COUNT(*) FROM ({base})", params).fetchone()[0]
+    if not csv_out:
+        sql += f" LIMIT {LIST_PAGE} OFFSET {max(0, int(offset or 0))}"
+    return total, rows(con, sql, params)
+
+
+def _facet(con, table, col):
+    return [x for (x,) in con.execute(f'SELECT DISTINCT {col} FROM {table} WHERE {col} IS NOT NULL ORDER BY 1').fetchall()]
+
+
+def account_list(con, named, q="", classification="", login="", signin="", role="", owns="", projected="",
+                 sort="feature_gb", desc=True, offset=0, csv_out=False):
+    """Every account (full edition only), filtered and sorted: name, NetID, account or email (q), Entra classification,
+    login type, last sign-in period, role, owns content (yes/no) and projected status."""
+    if not named or not has(con, "DASH_Account"):
+        return None
+    as_of = latest_snapshot(con)[0]
+    period = _period("TRY_CAST(a.last_login AS DATE)", as_of, LOGIN_PERIODS, "never logged in")
+    where, params = ["TRUE"], []
+    if q:
+        where.append("(lower(a.user) LIKE ? OR lower(COALESCE(a.email, '')) LIKE ? OR lower(COALESCE(a.person, '')) LIKE ? "
+                     "OR lower(COALESCE(n.name, '')) LIKE ?)")
+        params += [f"%{q.lower()}%"] * 4
+    for col, v in (("a.classification", classification), ("a.login", login), ("a.role", role), ("a.projected", projected)):
+        if v:
+            where.append(f"{col} = ?")
+            params.append(v)
+    if signin:
+        where.append(f"({period}) = ?")
+        params.append(signin)
+    if owns in ("yes", "no"):
+        where.append("COALESCE(a.items, 0) > 0" if owns == "yes" else "COALESCE(a.items, 0) = 0")
+    names = "DASH_Names" if has(con, "DASH_Names") else "(SELECT NULL::VARCHAR AS key, NULL::VARCHAR AS name)"
+    base = (f"""SELECT a.key, a.user, n.name, a.email, a.login, a.role, a.classification, a.unit, a.sub_unit, a.person, a.last_login,
+                       ({period}) AS signin_period, a.joined, a.items, a.feature_gb, a.file_gb, a.groups_owned, a.projected,
+                       a."group", a.supervisor, a.protected
+                FROM DASH_Account a
+                LEFT JOIN {names} n ON n.key = a.key
+                WHERE {' AND '.join(where)}""")
+    total, found = _listing(con, base, params, ACCOUNT_SORTS, sort, desc, offset, csv_out)
+    for x in found:
+        x["feature_gb"], x["file_gb"] = r(x["feature_gb"] or 0), r(x["file_gb"] or 0)
+    out = {"edition": "full", "as_of": str(as_of), "total": total, "offset": int(offset or 0), "page": LIST_PAGE, "rows": found,
+           "facets": {"role": _facet(con, "DASH_Account", "role"), "classification": _facet(con, "DASH_Account", "classification"),
+                      "projected": _facet(con, "DASH_Account", "projected"), "login": _facet(con, "DASH_Account", "login"),
+                      "signin": [l_ for _, l_ in LOGIN_PERIODS] + ["never logged in"], "owns": ["yes", "no"]}}
+    if not csv_out:
+        out.update(lookups(con, [x["user"] for x in found] + [x["supervisor"] for x in found]))
+    return out
+
+
+def item_list(con, named, q="", item_type="", owner_status="", viewed="", share="", tier="", lifeboat="",
+              sort="feature_gb", desc=True, offset=0, csv_out=False):
+    """Every item (full edition only), filtered and sorted: title, owner or item id (q), type, its owner's Entra
+    classification, last-viewed period, sharing, removal group and Lifeboat check (confirmed, failed, missing,
+    not checked)."""
+    if not named or not has(con, "DASH_Item"):
+        return None
+    as_of = latest_snapshot(con)[0]
+    period = _period("i.last_viewed", as_of, VIEW_PERIODS, "never viewed")
+    lb = has(con, "LIFEBOAT_Latest")
+    lb_join = "LEFT JOIN LIFEBOAT_Latest l ON l.item_id = i.item_id" if lb else ""
+    lb_state = "COALESCE(l.state, 'not checked')" if lb else "'not checked'"
+    where, params = ["TRUE"], []
+    if q:
+        where.append("(lower(i.title) LIKE ? OR lower(i.owner) LIKE ? OR i.item_id = ?)")
+        params += [f"%{q.lower()}%", f"%{q.lower()}%", q.strip().lower()]
+    for col, v in (("i.item_type", item_type), ("a.classification", owner_status), ("i.share", share), ("i.tier", tier)):
+        if v:
+            where.append(f"{col} = ?")
+            params.append(v)
+    if viewed:
+        where.append(f"({period}) = ?")
+        params.append(viewed)
+    if lifeboat:
+        where.append(f"{lb_state} = ?")
+        params.append(lifeboat)
+    base = (f"""SELECT i.item_id, i.title, i.item_type, i.owner, a.classification AS owner_status, i.created, i.modified, i.last_viewed,
+                       ({period}) AS viewed_period, i.feature_gb, i.file_gb, i.share, i.tier, {lb_state} AS lifeboat,
+                       {"CAST(l.checked_at AS DATE)" if lb else "NULL"} AS lifeboat_checked
+                FROM DASH_Item i LEFT JOIN DASH_Account a ON a.key = i.key {lb_join}
+                WHERE {' AND '.join(where)}""")
+    total, found = _listing(con, base, params, ITEM_SORTS, sort, desc, offset, csv_out)
+    for x in found:
+        x["feature_gb"], x["file_gb"] = r(x["feature_gb"] or 0), r(x["file_gb"] or 0)
+        for k in ("created", "modified", "last_viewed", "lifeboat_checked"):
+            x[k] = "" if x[k] is None else str(x[k])
+    out = {"edition": "full", "as_of": str(as_of), "total": total, "offset": int(offset or 0), "page": LIST_PAGE, "rows": found,
+           "facets": {"item_type": _facet(con, "DASH_Item", "item_type"), "share": _facet(con, "DASH_Item", "share"),
+                      "tier": _facet(con, "DASH_Item", "tier"), "owner_status": _facet(con, "DASH_Account", "classification"),
+                      "viewed": [l_ for _, l_ in VIEW_PERIODS] + ["never viewed"],
+                      "lifeboat": ["confirmed", "failed", "missing", "not checked"]}}
+    if not csv_out:
+        out.update(lookups(con, [x["owner"] for x in found] + [x["item_id"] for x in found]))
+    return out
+
+
 VIEWS = {"students": students, "base": base, "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
 KEYED_VIEWS = {"account": account, "group": group, "scope": scope}   # /api/v1/<view>/<key>

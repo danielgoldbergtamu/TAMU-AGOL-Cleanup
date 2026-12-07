@@ -106,6 +106,14 @@ p.note.filtered { margin: 0 0 6px; }
 .selperson > summary::-webkit-details-marker { display: none; }
 .selperson > summary .who { min-width: 16rem; flex: 1 1 16rem; }
 .selperson table { margin: 6px 0 4px 26px; }
+.sortbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px; }
+.sortbar button, .listbar button, .listform select, .listform input { font: inherit; font-size: .85rem; padding: 2px 8px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }
+.sortbar button[aria-pressed="true"] { border-color: var(--ink-3); font-weight: 600; }
+.listform { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 0; }
+.listform input { cursor: text; min-width: 16rem; }
+.listbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
+.listbar button[disabled] { opacity: .5; cursor: default; }
+th.on { color: var(--ink); }
 .scopebar { display: grid; gap: 8px; margin-top: 10px; }
 .scopenote { margin: 0; padding: 8px 12px; border-left: 3px solid var(--current); background: var(--bg); }
 a.pill.fbtn { color: var(--ink-2); text-decoration: none; line-height: 1.5; }
@@ -213,6 +221,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <div id="sel-warn"></div>
     <div class="selbar"><button type="button" id="sel-show">Show layers</button><span id="sel-summary" class="note"></span>
       <button type="button" id="sel-csv" disabled>Download CSV of selected</button></div>
+    <div class="sortbar" id="sel-sort"></div>
     <div id="sel-list"></div>
   </div>
 </section>
@@ -316,6 +325,15 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
 <section class="panel stack" id="content">
   <div class="card"><h2>Content</h2><p class="lede">What kind of content uses the storage, and how long since anyone viewed it.</p></div>
   <div class="grid2 cards"><div class="card"><h3>Feature storage by item type (top 12)</h3><div class="chart" id="types"></div></div><div class="card"><h3>Last viewed, by owner status (feature GB)</h3><div class="tw" id="viewed"></div></div></div>
+  <div class="card" id="ilist-block" hidden><h3>Every item</h3>
+    <p class="note">Every item in ArcGIS Online, with its owner, when it was last viewed, its removal group and its Lifeboat backup check. Select a column heading to sort by it; select it again to reverse. Filters and sorting cover all
+      the items; the page shows 100 at a time, and the CSV holds every one that matches. It names people: keep the file on a
+      university-managed computer, never in a repository.</p>
+    <div class="listform" id="ilist-filters"></div>
+    <div class="listbar"><button type="button" id="ilist-prev">&lsaquo; Previous</button><button type="button" id="ilist-next">Next &rsaquo;</button>
+      <span class="note" id="ilist-count"></span><a class="pill fbtn" id="ilist-csv" href="#">Download CSV (all that match)</a></div>
+    <div class="tw" id="ilist-table"></div>
+  </div>
 </section>
 
 <section class="panel stack" id="accounts">
@@ -329,6 +347,15 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
       <span class="note" id="contacts-count"></span><a class="pill fbtn" id="contacts-csv" href="#">Download contacts (CSV)</a></div>
   </div>
   <div class="grid2 cards"><div class="card"><h3>Last sign-in by classification</h3><div class="tw" id="logins"></div></div><div class="card"><h3>Roles and login types</h3><div class="tw" id="roles"></div></div></div>
+  <div class="card" id="alist-block" hidden><h3>Every account</h3>
+    <p class="note">Every member account, with its Entra classification, projected status, last sign-in and what it holds. Select a column heading to sort by it; select it again to reverse. Filters and sorting cover all
+      the accounts; the page shows 100 at a time, and the CSV holds every one that matches. It names people: keep the file on a
+      university-managed computer, never in a repository.</p>
+    <div class="listform" id="alist-filters"></div>
+    <div class="listbar"><button type="button" id="alist-prev">&lsaquo; Previous</button><button type="button" id="alist-next">Next &rsaquo;</button>
+      <span class="note" id="alist-count"></span><a class="pill fbtn" id="alist-csv" href="#">Download CSV (all that match)</a></div>
+    <div class="tw" id="alist-table"></div>
+  </div>
 </section>
 
 <section class="panel stack" id="acctview" hidden aria-live="polite">
@@ -826,7 +853,7 @@ document.addEventListener("click", e => { if (e.target?.id !== "rw-svg") return;
   const text = svgEl.outerHTML.replace(/var\(--([a-z0-9-]+)\)/g, (m, v) => css.getPropertyValue("--" + v).trim() || m);
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
   a.download = "agol-removal-workflow.svg"; a.click(); });
-const REDRAW = { overview: () => overview(), removals: () => removals(), units: () => units(), content: () => content(), backup: () => backupView(), students: () => studentsView() };
+const REDRAW = { overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   if (h.startsWith("chg:") && D.edition === "full") {
@@ -949,8 +976,24 @@ async function selectionLoad(withPeople) {
   if (X.too_many) { $("#sel-summary").textContent = `More than ${n(X.limit)} layers: choose a shorter period or fewer tiers.`; $("#sel-list").innerHTML = ""; return; }
   SEL.chosen = new Set(); selectionRender();
 }
+const SEL_SORTS = [["Name", p => ((D.names || {})[String(p.user).trim().toLowerCase().replace(/(@[^@\s]+?)_[a-z0-9]+$/, "$1")] || p.user).toLowerCase()],
+  ["Classification", p => p.classification || ""], ["Projected", p => p.projected || ""], ["Tier", p => p.tier || ""],
+  ["Last sign-in", p => { const s = signIn(p.user); return s && s !== "never" ? s : ""; }, 1], ["Layers", p => p.items.length, 1],
+  ["Feature", p => +p.feature_gb || 0, 1], ["File", p => +p.file_gb || 0, 1],
+  ["Supervisor", p => (p.supervisor ? ((D.names || {})[String(p.supervisor).trim().toLowerCase()] || p.supervisor) : "").toLowerCase()]];
+const cmpBy = (key, dir) => (a, b) => { const x = key(a), y = key(b);
+  if (x === "" || x === null) return (y === "" || y === null) ? 0 : 1; if (y === "" || y === null) return -1;   // blanks last
+  return dir * (typeof x === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })); };
+function selectionSort(i) {
+  const [, key, big] = SEL_SORTS[i];
+  SEL.sort = { i, dir: SEL.sort && SEL.sort.i === i ? -SEL.sort.dir : (big ? -1 : 1) };
+  SEL.data.people.sort(cmpBy(key, SEL.sort.dir));
+  selectionRender();
+}
 function selectionRender() {
   const X = SEL.data, P = X.people;
+  $("#sel-sort").innerHTML = P.length ? '<span class="flabel">Sort by</span>' + SEL_SORTS.map(([h], i) => `<button type="button" data-i="${i}" aria-pressed="${!!SEL.sort && SEL.sort.i === i}">${h}${SEL.sort && SEL.sort.i === i ? (SEL.sort.dir === 1 ? " ▲" : " ▼") : ""}</button>`).join("") : "";
+  $("#sel-sort").querySelectorAll("button").forEach(b => b.onclick = () => selectionSort(+b.dataset.i));
   $("#sel-list").innerHTML = P.length ? P.map((p, i) => `<details class="selperson" data-i="${i}"><summary>
       <input type="checkbox" class="sel-p" data-i="${i}"${p.protected ? ' disabled title="Protected: never put up for deletion"' : ""} aria-label="Select all of ${esc(p.user)}'s layers in the period">
       ${p.protected ? '<span class="pill kept" title="' + esc(p.protected) + '">protected</span>' : ""}
@@ -966,14 +1009,21 @@ function selectionRender() {
   });
   selectionSync();
 }
+const SEL_ITEM_COLS = [["Layer", 1], ["Type", 2], ["Created", 3, 1], ["Modified", 4, 1], ["Last viewed", 5, 1], ["Feature", 6, 1, 1], ["File", 7, 1, 1], ["Sharing", 8]];
 function selectionItems(d) {
-  const p = SEL.data.people[+d.dataset.i];
+  const p = SEL.data.people[+d.dataset.i], s = p.sort || null;
   d.dataset.drawn = "1";
-  d.querySelector(".tw").innerHTML = `<table><thead><tr><th></th><th>Layer</th><th>Type</th><th>Created</th><th>Modified</th><th>Last viewed</th><th class="n">Feature</th><th class="n">File</th><th>Sharing</th></tr></thead><tbody>${
+  d.querySelector(".tw").innerHTML = `<table><thead><tr><th></th>${SEL_ITEM_COLS.map(([h, , , num], i) => `<th class="sortable${num ? " n" : ""}${s && s.i === i ? " on" : ""}" data-i="${i}" title="Sort by this column">${h}${s && s.i === i ? (s.dir === 1 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead><tbody>${
     p.items.map(x => `<tr><td><input type="checkbox" class="sel-i" value="${esc(x[0])}"${SEL.chosen.has(x[0]) ? " checked" : ""}${p.protected ? " disabled" : ""} aria-label="Select ${esc(x[1])}"></td>`
       + `<td class="wtext">${itemLink(x[0], x[1])}</td><td>${esc(x[2])}</td><td>${esc(x[3])}</td><td>${esc(x[4])}</td><td>${x[5] ? esc(x[5]) : '<span class="muted">never</span>'}</td>`
       + `<td class="n">${gb(x[6])}</td><td class="n">${gb(x[7])}</td><td>${esc(x[8])}</td></tr>`).join("")}</tbody></table>`;
   d.querySelectorAll("input.sel-i").forEach(c => c.addEventListener("change", () => { c.checked ? SEL.chosen.add(c.value) : SEL.chosen.delete(c.value); selectionSync(); }));
+  d.querySelectorAll("th.sortable").forEach(th => th.onclick = () => {
+    const i = +th.dataset.i, [, col, big] = SEL_ITEM_COLS[i];
+    p.sort = { i, dir: p.sort && p.sort.i === i ? -p.sort.dir : (big ? -1 : 1) };
+    p.items.sort(cmpBy(x => x[col] === null || x[col] === undefined ? "" : (typeof x[col] === "string" && col === 1 ? x[col].toLowerCase() : x[col]), p.sort.dir));
+    selectionItems(d);
+  });
 }
 function selectionSync() {   // the person boxes (all, some or none of their layers), the totals, the download button
   const P = SEL.data.people;
@@ -1212,6 +1262,105 @@ async function changes() {
   }
 }
 
+
+/* Every account and every item (Dan, 7 December 2026: "display the actual accounts", "the actual content", "sort the
+   users and the content to review them"). Sorted, filtered and paged by the site (/api/v1/list/<kind>), as there are
+   some 13,000 accounts and 150,000 items. Full edition on the site only. */
+const LISTS = {};
+const LB_LABEL = { confirmed: "backed up", failed: "backup failed", missing: "not in Lifeboat", "not checked": "not checked" };
+function serverList(id, kind, cols, filters, sort) {
+  if (!SERVED || D.edition !== "full") return;
+  if (LISTS[id]) return;
+  const L = LISTS[id] = { sort, desc: true, offset: 0, f: {}, seq: 0, built: false };
+  const query = (paged) => {
+    const q = new URLSearchParams({ sort: L.sort, desc: L.desc });
+    if (paged) q.set("offset", L.offset);
+    for (const [k, v] of Object.entries(L.f)) if (v) q.set(k, v);
+    return q;
+  };
+  const draw = async () => {
+    const seq = ++L.seq;
+    $(`#${id}-count`).textContent = "Loading…";
+    const res = await fetch(`/api/v1/list/${kind}?${query(true)}`, { credentials: "same-origin" }).catch(() => null);
+    if (seq !== L.seq) return;   // a newer request is on its way
+    if (!res || !res.ok) { $(`#${id}-count`).textContent = res && res.status === 401 ? "Your sign-in has run out: reload and sign in again." : "Could not load the list."; return; }
+    const X = adopt(await res.json());
+    if (seq !== L.seq) return;
+    $(`#${id}-block`).hidden = false;
+    if (!L.built) {
+      L.built = true;
+      $(`#${id}-filters`).innerHTML = filters.map(f => f.text
+        ? `<label>${esc(f.label)} <input type="search" data-k="${f.k}" placeholder="${esc(f.text)}"></label>`
+        : `<label>${esc(f.label)} <select data-k="${f.k}"><option value="">all</option>${(X.facets[f.k] || []).map(v => `<option value="${esc(v)}">${esc(f.show ? f.show(v) : v)}</option>`).join("")}</select></label>`).join("");
+      let timer = null;
+      $(`#${id}-filters`).querySelectorAll("[data-k]").forEach(el => el.addEventListener(el.tagName === "SELECT" ? "change" : "input", () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => { L.f[el.dataset.k] = el.value.trim(); L.offset = 0; draw(); }, el.tagName === "SELECT" ? 0 : 300);
+      }));
+      $(`#${id}-prev`).onclick = () => { L.offset = Math.max(0, L.offset - X.page); draw(); };
+      $(`#${id}-next`).onclick = () => { L.offset += X.page; draw(); };
+    }
+    const first = X.total ? X.offset + 1 : 0, last = X.offset + X.rows.length;
+    $(`#${id}-count`).textContent = `${n(first)}–${n(last)} of ${n(X.total)}`;
+    $(`#${id}-prev`).disabled = X.offset <= 0;
+    $(`#${id}-next`).disabled = last >= X.total;
+    $(`#${id}-csv`).href = `/api/v1/list/${kind}?${query(false)}&format=csv`;
+    $(`#${id}-table`).innerHTML = `<table><thead><tr>${cols.map((c, i) => `<th class="${c.s ? "sortable" : ""}${c.n ? " n" : ""}${c.s === L.sort ? " on" : ""}" data-i="${i}"${c.s ? ' title="Sort by this column"' : ""}>${c.h}${c.s === L.sort ? (L.desc ? " ▼" : " ▲") : ""}</th>`).join("")}</tr></thead><tbody>${
+      X.rows.map(r => `<tr>${cols.map(c => `<td class="${c.n ? "n" : ""}${c.w ? " wtext" : ""}">${c.f(r)}</td>`).join("")}</tr>`).join("")
+      || `<tr><td colspan="${cols.length}" class="muted">Nothing matches these filters.</td></tr>`}</tbody></table>`;
+    $(`#${id}-table`).querySelectorAll("th.sortable").forEach(th => th.onclick = () => {
+      const c = cols[+th.dataset.i];
+      if (c.s === L.sort) L.desc = !L.desc; else { L.sort = c.s; L.desc = !!c.d; }   // numbers and dates: largest or newest first
+      L.offset = 0; draw();
+    });
+  };
+  draw();
+}
+const muted = s => `<span class="muted">${s}</span>`;
+function accountList() {
+  serverList("alist", "accounts", [
+    { h: "Account", s: "name", w: 1, f: r => who(r.user, "", false) },
+    { h: "Classification", s: "classification", f: r => r.classification ? pill(r.classification) : muted("unknown") },
+    { h: "Projected", s: "projected", f: r => r.projected ? pill(r.projected) : "" },
+    { h: "Role", s: "role", f: r => esc(r.role || "") },
+    { h: "Login", s: "login", f: r => esc(r.login || "") },
+    { h: "Unit", s: "unit", w: 1, f: r => r.unit ? `${unitLink(r.unit)}${r.sub_unit ? `<br><span class="muted small">${subLink(r.unit, r.sub_unit)}</span>` : ""}` : muted("unknown") },
+    { h: "Last sign-in", s: "last_login", d: 1, f: r => r.last_login ? esc(String(r.last_login).slice(0, 10)) : muted("never") },
+    { h: "Joined", s: "joined", d: 1, f: r => esc(String(r.joined || "").slice(0, 10)) },
+    { h: "Items", s: "items", n: 1, d: 1, f: r => n(r.items || 0) },
+    { h: "Feature", s: "feature_gb", n: 1, d: 1, f: r => gb(r.feature_gb) },
+    { h: "File", s: "file_gb", n: 1, d: 1, f: r => gb(r.file_gb) },
+    { h: "Groups owned", s: "groups_owned", n: 1, d: 1, f: r => n(r.groups_owned || 0) },
+    { h: "Removal group", s: "group", w: 1, f: r => esc(r.group || "") },
+    { h: "Supervisor", w: 1, f: r => who(r.supervisor, "none on record") },
+  ], [
+    { k: "q", label: "Search", text: "name, NetID, account or email" },
+    { k: "classification", label: "Classification", show: v => SHOWN[v] || v },
+    { k: "projected", label: "Projected" }, { k: "signin", label: "Last sign-in" },
+    { k: "role", label: "Role" }, { k: "login", label: "Login" }, { k: "owns", label: "Owns content" },
+  ], "feature_gb");
+}
+function itemList() {
+  serverList("ilist", "items", [
+    { h: "Item", s: "title", w: 1, f: r => itemLink(r.item_id, r.title) },
+    { h: "Type", s: "item_type", f: r => esc(r.item_type || "") },
+    { h: "Owner", s: "owner", w: 1, f: r => who(r.owner, "", false) },
+    { h: "Owner status", s: "owner_status", f: r => r.owner_status ? pill(r.owner_status) : muted("unknown") },
+    { h: "Created", s: "created", d: 1, f: r => esc(r.created.slice(0, 10)) },
+    { h: "Modified", s: "modified", d: 1, f: r => esc(r.modified.slice(0, 10)) },
+    { h: "Last viewed", s: "last_viewed", d: 1, f: r => r.last_viewed ? esc(r.last_viewed.slice(0, 10)) : muted("never") },
+    { h: "Feature", s: "feature_gb", n: 1, d: 1, f: r => gb(r.feature_gb) },
+    { h: "File", s: "file_gb", n: 1, d: 1, f: r => gb(r.file_gb) },
+    { h: "Sharing", s: "share", f: r => esc(r.share || "") },
+    { h: "Removal group", s: "tier", w: 1, f: r => esc(r.tier || "") },
+    { h: "Lifeboat", s: "lifeboat", f: r => esc(LB_LABEL[r.lifeboat] || r.lifeboat) + (r.lifeboat_checked ? `<br><span class="muted small">${esc(r.lifeboat_checked)}</span>` : "") },
+  ], [
+    { k: "q", label: "Search", text: "title, owner or item id" },
+    { k: "item_type", label: "Type" }, { k: "owner_status", label: "Owner status", show: v => SHOWN[v] || v },
+    { k: "viewed", label: "Last viewed" }, { k: "share", label: "Sharing" }, { k: "tier", label: "Removal group" },
+    { k: "lifeboat", label: "Lifeboat", show: v => LB_LABEL[v] || v },
+  ], "feature_gb");
+}
 function content() {
   const ty = D.item_types.slice().sort((a, b) => b.feature_gb - a.feature_gb).slice(0, 12);
   hbars("#types", ty.map(r => ({ label: r.type, a: r.feature_gb, tipHtml: `<b>${esc(r.type)}</b><br>${n(r.items)} items<br>Feature ${gb(r.feature_gb)}<br>File ${gb(r.file_gb)}` })), gb, { labelW: 170 });

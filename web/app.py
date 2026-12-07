@@ -260,6 +260,43 @@ def selection_data(request: Request, date: str = "created", year_from: int | Non
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/v1/list/{kind}")
+def list_data(request: Request, kind: str, format: str = "json", sort: str = "feature_gb", desc: bool = True, offset: int = 0,
+              q: str = "", classification: str = "", login: str = "", signin: str = "", role: str = "", owns: str = "",
+              projected: str = "", item_type: str = "", owner_status: str = "", viewed: str = "", share: str = "", tier: str = "",
+              lifeboat: str = ""):
+    """Every account (kind=accounts) or item (kind=items), filtered and sorted, a page at a time, or with format=csv
+    every matching row as a file (full edition only; 7 December 2026). Read-only."""
+    require_user(request)
+    if kind not in ("accounts", "items"):
+        raise HTTPException(status_code=404)
+    import csv
+    import io
+    as_csv = format == "csv"
+    cur = serving_db()
+    try:
+        if kind == "accounts":
+            data = queries.account_list(cur, True, q=q, classification=classification, login=login, signin=signin, role=role,
+                                        owns=owns, projected=projected, sort=sort, desc=desc, offset=offset, csv_out=as_csv)
+        else:
+            data = queries.item_list(cur, True, q=q, item_type=item_type, owner_status=owner_status, viewed=viewed, share=share,
+                                     tier=tier, lifeboat=lifeboat, sort=sort, desc=desc, offset=offset, csv_out=as_csv)
+    finally:
+        cur.close()
+    if data is None:
+        raise HTTPException(status_code=404)
+    if as_csv:
+        out = io.StringIO()
+        if data["rows"]:
+            w = csv.DictWriter(out, fieldnames=list(data["rows"][0].keys()))
+            w.writeheader()
+            w.writerows(data["rows"])
+        name = f"agol-{kind}_{data['as_of']}.csv"
+        return Response("﻿" + out.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/v1/{view}")
 def view_data(request: Request, view: str, edition: str = "full"):
     """One view's data from the database. A plain def: FastAPI runs it in a worker thread, as DuckDB blocks."""
