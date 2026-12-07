@@ -154,7 +154,10 @@ def lifeboat_flags(con, ids):
         return {}
     key = con.execute("SELECT COUNT(*), MAX(checked_at) FROM LIFEBOAT_Latest").fetchone()
     if key != _LIFEBOAT["key"]:
-        _LIFEBOAT["flags"] = {i: [s_, str(d)[:10]] for i, s_, d in con.execute("SELECT item_id, state, checked_at FROM LIFEBOAT_Latest").fetchall()}
+        # [state, date checked, and the account holding it in the Lifeboat when that is not its owner (7 Dec 2026)]
+        sub = ("CASE WHEN owner_substituted THEN lifeboat_owner ELSE '' END"
+               if "owner_substituted" in {c_[0] for c_ in con.execute("DESCRIBE LIFEBOAT_Latest").fetchall()} else "''")
+        _LIFEBOAT["flags"] = {i: [s_, str(d)[:10], o_] for i, s_, d, o_ in con.execute(f"SELECT item_id, state, checked_at, {sub} FROM LIFEBOAT_Latest").fetchall()}
         _LIFEBOAT["key"] = key
     return {i: _LIFEBOAT["flags"][i] for i in ids if i in _LIFEBOAT["flags"]}
 
@@ -619,6 +622,8 @@ def item_list(con, named, q="", item_type="", owner_status="", viewed="", share=
     lb = has(con, "LIFEBOAT_Latest")
     lb_join = "LEFT JOIN LIFEBOAT_Latest l ON l.item_id = i.item_id" if lb else ""
     lb_state = "COALESCE(l.state, 'not checked')" if lb else "'not checked'"
+    lb_sub = ("CASE WHEN l.owner_substituted THEN l.lifeboat_owner END"
+              if lb and "owner_substituted" in {c_[0] for c_ in con.execute("DESCRIBE LIFEBOAT_Latest").fetchall()} else "NULL::VARCHAR")
     where, params = ["TRUE"], []
     if q:
         where.append("(lower(i.title) LIKE ? OR lower(i.owner) LIKE ? OR i.item_id = ?)")
@@ -630,12 +635,14 @@ def item_list(con, named, q="", item_type="", owner_status="", viewed="", share=
     if viewed:
         where.append(f"({period}) = ?")
         params.append(viewed)
-    if lifeboat:
+    if lifeboat == "owner substituted":
+        where.append(f"{lb_sub} IS NOT NULL")
+    elif lifeboat:
         where.append(f"{lb_state} = ?")
         params.append(lifeboat)
     base = (f"""SELECT i.item_id, i.title, i.item_type, i.owner, a.classification AS owner_status, i.created, i.modified, i.last_viewed,
                        ({period}) AS viewed_period, i.feature_gb, i.file_gb, i.share, i.tier, {lb_state} AS lifeboat,
-                       {"CAST(l.checked_at AS DATE)" if lb else "NULL"} AS lifeboat_checked
+                       {"CAST(l.checked_at AS DATE)" if lb else "NULL"} AS lifeboat_checked, {lb_sub} AS lifeboat_held_by
                 FROM DASH_Item i LEFT JOIN DASH_Account a ON a.key = i.key {lb_join}
                 WHERE {' AND '.join(where)}""")
     total, found = _listing(con, base, params, ITEM_SORTS, sort, desc, offset, csv_out)
@@ -647,9 +654,46 @@ def item_list(con, named, q="", item_type="", owner_status="", viewed="", share=
            "facets": {"item_type": _facet(con, "DASH_Item", "item_type"), "share": _facet(con, "DASH_Item", "share"),
                       "tier": _facet(con, "DASH_Item", "tier"), "owner_status": _facet(con, "DASH_Account", "classification"),
                       "viewed": [l_ for _, l_ in VIEW_PERIODS] + ["never viewed"],
-                      "lifeboat": ["confirmed", "failed", "missing", "not checked"]}}
+                      "lifeboat": ["confirmed", "owner substituted", "failed", "missing", "not checked"]}}
     if not csv_out:
         out.update(lookups(con, [x["owner"] for x in found] + [x["item_id"] for x in found]))
+    return out
+
+
+REMOVED_SORTS = {"removed_by": "removed_by", "lifeboat_release_on": "lifeboat_release_on", "title": "lower(COALESCE(title, id))",
+                 "owner": "lower(owner)", "kind": "kind", "item_type": "item_type", "reason_code": "reason_code",
+                 "feature_gb": "feature_gb", "file_gb": "file_gb", "last_seen": "last_seen", "lifeboat_state": "lifeboat_state"}
+
+
+def removed_list(con, named, q="", kind="", reason="", release="", held="", sort="removed_by", desc=True, offset=0, csv_out=False):
+    """What has left ArcGIS Online and has a copy in the Lifeboat (tools/publish_serving_db.py, REMOVED_Record): when,
+    why, and the date it may leave the Lifeboat (180 days later; Dan, 7 December 2026). release: "reached" or "not yet".
+    held: "substituted" for copies held under another account in the Lifeboat."""
+    if not named or not has(con, "REMOVED_Record"):
+        return None
+    where, params = ["TRUE"], []
+    if q:
+        where.append("(lower(COALESCE(title, '')) LIKE ? OR lower(owner) LIKE ? OR id = ?)")
+        params += [f"%{q.lower()}%", f"%{q.lower()}%", q.strip().lower()]
+    for col, v in (("kind", kind), ("reason_code", reason)):
+        if v:
+            where.append(f"{col} = ?")
+            params.append(v)
+    if release in ("reached", "not yet"):
+        where.append("lifeboat_release_on <= current_date" if release == "reached" else "lifeboat_release_on > current_date")
+    if held == "substituted":
+        where.append("owner_substituted")
+    base = f"SELECT * FROM REMOVED_Record WHERE {' AND '.join(where)}"
+    total, found = _listing(con, base, params, REMOVED_SORTS, sort, desc, offset, csv_out)
+    for x in found:
+        x["feature_gb"], x["file_gb"] = r(x["feature_gb"] or 0), r(x["file_gb"] or 0)
+        for k in ("last_seen", "removed_by", "lifeboat_release_on"):
+            x[k] = "" if x[k] is None else str(x[k])[:10]
+    out = {"edition": "full", "as_of": str(latest_snapshot(con)[0]), "total": total, "offset": int(offset or 0), "page": LIST_PAGE,
+           "rows": found, "facets": {"type": ["item", "account"], "reason": _facet(con, "REMOVED_Record", "reason_code"),
+                                     "release": ["reached", "not yet"], "held": ["substituted"]}}
+    if not csv_out:
+        out.update(lookups(con, [x["owner"] for x in found] + [x["id"] for x in found]))
     return out
 
 

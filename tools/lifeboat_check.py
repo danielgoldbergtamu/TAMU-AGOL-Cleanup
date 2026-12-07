@@ -61,7 +61,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
-CHECK_VERSION = 9   # 9: group members a note, group owner required; 8: the Lifeboat list read past 10,000 items (7 Dec 2026). Raise when a test changes, so every item is checked again
+CHECK_VERSION = 10   # 10: owner substituted (7 Dec 2026; only items that failed the owner test are checked again); 9: group members a note, group owner required; 8: the Lifeboat list read past 10,000 items (7 Dec 2026). Raise when a test changes, so every item is checked again
 TESTS = ["found", "type", "owner", "sharing", "groups", "structure", "counts", "files", "dependencies", "usable", "unchanged"]
 FILE_TYPES = {"PDF", "Shapefile", "File Geodatabase", "CSV", "Microsoft Excel", "Microsoft Word", "Microsoft Powerpoint",
               "Image", "KML", "GeoJson", "Service Definition", "Mobile Map Package", "Map Package", "Layer Package",
@@ -249,8 +249,16 @@ def compare(a, l, a_groups, lb_group, lb_by_key, lb_items, lb_user, ours):
         return t, d, w
     t["type"] = a["type"] == l["type"]
     exists = lb_user(l["owner"])
-    t["owner"] = a["owner"].lower() == l["owner"].lower() and exists
-    if not t["owner"]:
+    # The backup gave items whose owner has no Lifeboat account to a default account (the backup team, 7 December 2026:
+    # "items without a valid owner user in LB were set with your account as a default"). Such a copy is complete; its
+    # real owner is the ArcGIS Online one, recorded here. The maintainer decided (3A) it passes the owner test, flagged.
+    same = a["owner"].lower() == l["owner"].lower()
+    substituted = not same and exists and not lb_user(a["owner"])
+    t["owner"] = (same and exists) or substituted
+    if substituted:
+        d["owner_substituted"] = l["owner"]
+        w.append(f"owner substituted: held in the Lifeboat under {l['owner']}, as {a['owner']} has no Lifeboat account")
+    elif not t["owner"]:
         d["owner"] = f"ArcGIS Online {a['owner']}, Lifeboat {l['owner']}" + ("" if exists else " (no such Lifeboat user)")
     t["sharing"] = a["access"] == l["access"]
     if not t["sharing"]:
@@ -411,18 +419,22 @@ def main(argv=None):
         con.execute("ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS item_owner VARCHAR")
         con.execute("ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS access VARCHAR")      # version 6: sharing, for
         con.execute("ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS group_ids VARCHAR")   # the review page ("groups" is a test)
+        con.execute("ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS lifeboat_owner VARCHAR")      # version 10: who holds
+        con.execute("ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS owner_substituted BOOLEAN")   # the copy, if not its owner
     previous = {}
     if db.exists(con, "LIFEBOAT_Check") and not args.recheck:
         for r in con.execute("SELECT * FROM LIFEBOAT_Check QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1").df().to_dict("records"):
             previous[r["item_id"]] = r
     a_groups, checked, reused, passed = {}, 0, 0, 0
     types = {**{k: "BOOLEAN" for k in TESTS + ["passed"]}, "agol_modified": "BIGINT", "lifeboat_modified": "BIGINT",
-             "check_version": "INTEGER", "backup_year": "INTEGER", "seconds": "DOUBLE"}
+             "check_version": "INTEGER", "backup_year": "INTEGER", "seconds": "DOUBLE", "owner_substituted": "BOOLEAN"}
     for n, a in enumerate(agol_items, 1):
         lb = lb_items.get(a.id)
         basis = {"agol_modified": a.modified or 0, "lifeboat_modified": (lb.get("modified") or 0) if lb else 0, "check_version": CHECK_VERSION}
         p = previous.get(a.id)
-        if p and all(p[k] == v for k, v in basis.items()):
+        # version 10 changed only the owner test: a version-9 check whose owner test passed stands
+        same_version = p and (p["check_version"] == CHECK_VERSION or (p["check_version"] == 9 and "owner" not in (p.get("failed_tests") or "")))
+        if p and same_version and all(p[k] == v for k, v in basis.items() if k != "check_version"):
             reused += 1
             passed += bool(p["passed"])
             continue
@@ -447,7 +459,8 @@ def main(argv=None):
         row = {"run_id": run_id, "checked_at": datetime.datetime.now(), "item_id": a.id, "title": a.title, "item_type": a.type,
                "item_owner": a.owner, "created": ms_date(a.created), "modified": ms_date(a.modified), "backup_year": ms_date(a.created).year,
                "lifeboat_item_id": lb["id"] if lb else "", "lifeboat_created": ms_date(lb.get("created")) if lb else None,
-               "access": af["access"], "group_ids": json.dumps(af["groups"]), **basis, **tests, "passed": ok, "failed_tests": ", ".join(k for k, v in tests.items() if v is False),
+               "access": af["access"], "group_ids": json.dumps(af["groups"]), **basis,
+               "lifeboat_owner": lb.get("owner") if lb else None, "owner_substituted": "owner_substituted" in detail, **tests, "passed": ok, "failed_tests": ", ".join(k for k, v in tests.items() if v is False),
                "warnings": "; ".join(warns), "detail": json.dumps(detail, default=str), "seconds": round(time.perf_counter() - t0, 2)}
         frame = pd.DataFrame([row])
         for k in TESTS + ["passed"]:

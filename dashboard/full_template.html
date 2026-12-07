@@ -7,7 +7,7 @@
 .diagram { overflow-x: auto; max-width: 940px }
 .lb { display: inline-block; margin-left: .4em; padding: 0 .4em; border-radius: 4px; font-size: 11px; line-height: 16px;
   white-space: nowrap; border: 1px solid currentColor; vertical-align: 1px }
-.lb-confirmed { color: var(--ok) } .lb-failed, .lb-missing { color: var(--limit) } .lb-unchecked { color: var(--ink-3); border-style: dashed }
+.lb-confirmed { color: var(--ok) } .lb-held { color: var(--ink-2); border-style: dotted } .lb-failed, .lb-missing { color: var(--limit) } .lb-unchecked { color: var(--ink-3); border-style: dashed }
 :root {
   --bg: #f7f7f5; --panel: #ffffff; --ink: #1b1d1c; --ink-2: #555a57; --ink-3: #7c817e; --line: #e2e4e1;
   --maroon: #500000; --current: #2a78d6; --departed: #eb6834; --limit: #9b1c1c; --ok: #2f6b3f; --warn: #8a5a00;
@@ -408,6 +408,18 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <p class="lede">The deletion ledger: every set of items or accounts put up for deletion, why, who approved it and in what words,
       and what each run of it did, or would do in a dry run, to each one. Sets are recorded with the delete tool
       (tools/delete_ledger.py); nothing is deleted from this page.</p></div>
+  <div class="card" id="rlist-block" hidden><h3>Removed from ArcGIS Online, and when they may leave the Lifeboat</h3>
+    <p class="note">Every item and account that has left ArcGIS Online and has a copy in the Lifeboat: when it was last seen, the
+      snapshot that no longer had it (or the date the cleanup removed it), why (its set's reason, or "removed outside the cleanup"),
+      and the date it may leave the Lifeboat, 180 days later. Reaching that date only lists it: nothing is removed from the
+      Lifeboat without a set in the ledger and the maintainer's written approval. "Owner substituted": the Lifeboat holds the copy
+      under another account, as its owner has none there. Select a column heading to sort. It names people: keep the CSV on a
+      university-managed computer, never in a repository.</p>
+    <div class="listform" id="rlist-filters"></div>
+    <div class="listbar"><button type="button" id="rlist-prev">&lsaquo; Previous</button><button type="button" id="rlist-next">Next &rsaquo;</button>
+      <span class="note" id="rlist-count"></span><a class="pill fbtn" id="rlist-csv" href="#">Download CSV (all that match)</a></div>
+    <div class="tw" id="rlist-table"></div>
+  </div>
   <div class="card"><h3>Sets</h3><div class="tw" id="rd-sets"></div></div>
   <div class="card" id="rd-detail" hidden><h3 id="rd-h"></h3><p class="note" id="rd-about"></p>
     <div class="selbar"><label>Run <select id="rd-run"></select></label><button type="button" id="rd-csv">Download CSV of this run</button></div>
@@ -435,8 +447,10 @@ const lbState = id => !D.lifeboat ? "" : ((D.lifeboat[id] || [])[0] || "unchecke
 const lbFlag = id => {
   const st = lbState(id); if (!st) return "";
   const [label, about] = LB_FLAG[st] || ["not checked", "The Lifeboat sweep has not checked this item yet"];
-  const when = (D.lifeboat[id] || [])[1];
-  return ` <span class="lb lb-${st}" title="${esc(about + (when ? ` (checked ${when})` : ""))}">${label}</span>`;
+  const when = (D.lifeboat[id] || [])[1], held = (D.lifeboat[id] || [])[2];
+  // held under another account in the Lifeboat, as its owner has none there (the backup team, 7 December 2026)
+  const sub = held ? ` <span class="lb lb-held" title="${esc(`The Lifeboat copy is held under ${held}: its owner has no Lifeboat account. The owner is the one shown here, from ArcGIS Online.`)}">owner substituted</span>` : "";
+  return ` <span class="lb lb-${st}" title="${esc(about + (when ? ` (checked ${when})` : ""))}">${label}</span>${sub}`;
 };
 const itemLink = (id, title) => id ? `<a href="${ITEM_URL}${encodeURIComponent(id)}" target="_blank" rel="noopener">${esc(title)}</a>${lbFlag(id)}` : esc(title);
 // who(id, none, dept): the person's name, account and links; under the name, their department or major unless the
@@ -899,7 +913,25 @@ async function removedView() {
     { h: "Live run", f: s => s.live_at ? esc(s.live_at) : '<span class="muted">not run</span>' }], X.sets);
   $("#rd-sets").onclick = e => { const a = e.target.closest("a[data-set]"); if (a) { e.preventDefault(); show(a.dataset.set); } };
 }
-const REDRAW = { removed: () => removedView(), overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), backup: () => backupView(), students: () => studentsView() };
+function removedList() {
+  serverList("rlist", "removed", [
+    { h: "Item or account", s: "title", w: 1, f: r => r.kind === "item" ? itemLink(r.id, r.title || r.id) : who(r.id) },
+    { h: "Type", s: "item_type", f: r => esc(r.item_type || "") },
+    { h: "Owner", s: "owner", w: 1, f: r => r.kind === "item" ? who(r.owner, "", false) : "" },
+    { h: "Last seen", s: "last_seen", d: 1, f: r => esc(r.last_seen) },
+    { h: "Removed by", s: "removed_by", d: 1, f: r => esc(r.removed_by) },
+    { h: "Why", s: "reason_code", w: 1, f: r => `<b>${esc(r.reason_code)}</b>${r.reason_text ? `<br><span class="small">${esc(r.reason_text)}</span>` : ""}${r.set_id ? `<br><a class="small" href="#removed">set ${esc(r.set_id)}</a>` : ""}` },
+    { h: "Lifeboat", s: "lifeboat_state", f: r => esc(r.lifeboat_state || "") + (r.owner_substituted ? `<br><span class="muted small">held under ${esc(r.lifeboat_owner)}</span>` : "") },
+    { h: "May leave the Lifeboat", s: "lifeboat_release_on", d: 1, f: r => r.lifeboat_release_on <= new Date().toISOString().slice(0, 10) ? `<b>${esc(r.lifeboat_release_on)}</b> <span class="muted small">reached</span>` : esc(r.lifeboat_release_on) },
+    { h: "Feature", s: "feature_gb", n: 1, d: 1, f: r => r.kind === "item" ? gb(r.feature_gb) : "" },
+    { h: "File", s: "file_gb", n: 1, d: 1, f: r => r.kind === "item" ? gb(r.file_gb) : "" },
+  ], [
+    { k: "q", label: "Search", text: "title, owner or item id" }, { k: "type", label: "Kind" }, { k: "reason", label: "Why" },
+    { k: "release", label: "180 days", show: v => v === "reached" ? "reached: may leave the Lifeboat" : "not yet" },
+    { k: "held", label: "Lifeboat owner", show: () => "substituted" },
+  ], "removed_by");
+}
+const REDRAW = { removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   if (h.startsWith("chg:") && D.edition === "full") {
@@ -1091,14 +1123,14 @@ function selectionCsv() {
   const col = { created: 3, modified: 4, viewed: 5 }[X.date];
   const head = ["item_id", "title", "item_type", "owner", "owner_name", "owner_email", "unit", "department_or_major", "tier", "classification",
     "projected_status", "supervisor", "created", "modified", "last_viewed", "feature_gb", "file_gb", "sharing", "period_by", "backup_year",
-    "lifeboat_backup", "lifeboat_checked"];
+    "lifeboat_backup", "lifeboat_checked", "lifeboat_held_by"];
   const lines = [`# PROPOSED, not approved for deletion. Made ${made.toISOString()} on the AGOL Cleanup site; period by date ${X.date}, ${X.from}-${X.to}${X.never ? " and never viewed" : ""}; tiers: ${tiers}.`,
     head.join(",")];
   for (const p of X.people) for (const x of p.items) if (SEL.chosen.has(x[0])) {
     const key = String(p.user).trim().toLowerCase().replace(/(@[^@\s]+?)_[a-z0-9]+$/, "$1");
     lines.push([x[0], x[1], x[2], p.user, (D.names || {})[key] || "", p.email, p.unit, p.sub_unit, p.tier, p.classification, p.projected, p.supervisor,
       x[3], x[4], x[5], x[6], x[7], x[8], X.date, x[col] ? x[col].slice(0, 4) : "never viewed",
-      lbState(x[0]) || "not checked", ((D.lifeboat || {})[x[0]] || [])[1] || ""].map(q).join(","));
+      lbState(x[0]) || "not checked", ((D.lifeboat || {})[x[0]] || [])[1] || "", ((D.lifeboat || {})[x[0]] || [])[2] || ""].map(q).join(","));
   }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([lines.join("\r\n") + "\r\n"], { type: "text/csv" }));
@@ -1449,7 +1481,8 @@ function itemList() {
     { h: "File", s: "file_gb", n: 1, d: 1, f: r => gb(r.file_gb) },
     { h: "Sharing", s: "share", f: r => esc(r.share || "") },
     { h: "Removal group", s: "tier", w: 1, f: r => esc(r.tier || "") },
-    { h: "Lifeboat", s: "lifeboat", f: r => esc(LB_LABEL[r.lifeboat] || r.lifeboat) + (r.lifeboat_checked ? `<br><span class="muted small">${esc(r.lifeboat_checked)}</span>` : "") },
+    { h: "Lifeboat", s: "lifeboat", f: r => esc(LB_LABEL[r.lifeboat] || r.lifeboat) + (r.lifeboat_checked ? `<br><span class="muted small">${esc(r.lifeboat_checked)}</span>` : "")
+        + (r.lifeboat_held_by ? `<br><span class="muted small" title="Its owner has no Lifeboat account">held under ${esc(r.lifeboat_held_by)}</span>` : "") },
   ], [
     { k: "q", label: "Search", text: "title, owner or item id" },
     { k: "item_type", label: "Type" }, { k: "owner_status", label: "Owner status", show: v => SHOWN[v] || v },

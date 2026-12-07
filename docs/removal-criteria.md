@@ -41,7 +41,10 @@ check (`tools/lifeboat_check.py`):
 
 - **the item itself**: matched by its original item id, same type, same layers, tables and fields, same feature
   and attachment counts (or file size), and not changed in ArcGIS Online since the copy was made;
-- **its owner**: the owner's account exists in the Lifeboat and owns the copy;
+- **its owner**: the owner's account exists in the Lifeboat and owns the copy; or, when the owner has no Lifeboat
+  account, the copy is held under the default account the backup gave such items ("owner substituted": the backup
+  team, 7 December 2026; accepted by the maintainer, 3A). The real owner is the ArcGIS Online one, recorded by the
+  check and shown on the site beside the item;
 - **its sharing, groups and their users**: the same sharing level, every group it is shared with exists in the
   Lifeboat with its owner, and the copy is shared with each. The groups' members are recorded from ArcGIS Online, so
   they can be put back after a restore; a member without a Lifeboat account is a note, not a failure (7 December
@@ -72,6 +75,18 @@ And, around the check:
 - Deprecate first: the item is made private and kept in its maps and groups for a week.
 - Every delete run has a dry run first and a results file naming every item and what happened to it.
 - After a delete, the next run confirms the item is gone from ArcGIS Online and still in the Lifeboat.
+- **Every set has a reason in the deletion ledger** (`tools/delete_ledger.py`; 7 December 2026), and the site's
+  Removals done page shows, for everything that has left ArcGIS Online and has a Lifeboat copy, when it went and why
+  ("removed outside the cleanup" when the ledger has no set for it).
+
+## 5. Leaving the Lifeboat
+
+- A removed item or account **may leave the Lifeboat 180 days after it left ArcGIS Online** (the maintainer,
+  7 December 2026). The site lists what has reached that date; it removes nothing.
+- Removing anything from the Lifeboat is a set of its own in the deletion ledger, with its reason and the
+  maintainer's written approval, like any delete.
+- Only what is in the Lifeboat counts: once the backup has covered every year, it is the project's one snapshot, and
+  data never in it is not tracked (7 December 2026).
 
 **The one exception**: an account with no items and no groups has nothing to back up and can be removed without
 the Lifeboat check, after a fresh snapshot (section 1 still applies).

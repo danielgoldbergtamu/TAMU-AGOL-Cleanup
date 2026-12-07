@@ -33,7 +33,7 @@ import time
 import duckdb
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, Response, JSONResponse, RedirectResponse
 from starlette.middleware.sessions import SessionMiddleware
@@ -264,11 +264,11 @@ def selection_data(request: Request, date: str = "created", year_from: int | Non
 def list_data(request: Request, kind: str, format: str = "json", sort: str = "feature_gb", desc: bool = True, offset: int = 0,
               q: str = "", classification: str = "", login: str = "", signin: str = "", role: str = "", owns: str = "",
               projected: str = "", item_type: str = "", owner_status: str = "", viewed: str = "", share: str = "", tier: str = "",
-              lifeboat: str = ""):
+              lifeboat: str = "", kind_: str = Query("", alias="type"), reason: str = "", release: str = "", held: str = ""):
     """Every account (kind=accounts) or item (kind=items), filtered and sorted, a page at a time, or with format=csv
     every matching row as a file (full edition only; 7 December 2026). Read-only."""
     require_user(request)
-    if kind not in ("accounts", "items"):
+    if kind not in ("accounts", "items", "removed"):
         raise HTTPException(status_code=404)
     import csv
     import io
@@ -278,6 +278,9 @@ def list_data(request: Request, kind: str, format: str = "json", sort: str = "fe
         if kind == "accounts":
             data = queries.account_list(cur, True, q=q, classification=classification, login=login, signin=signin, role=role,
                                         owns=owns, projected=projected, lifeboat=lifeboat, sort=sort, desc=desc, offset=offset, csv_out=as_csv)
+        elif kind == "removed":
+            data = queries.removed_list(cur, True, q=q, kind=kind_, reason=reason, release=release, held=held, sort=sort, desc=desc,
+                                        offset=offset, csv_out=as_csv)
         else:
             data = queries.item_list(cur, True, q=q, item_type=item_type, owner_status=owner_status, viewed=viewed, share=share,
                                      tier=tier, lifeboat=lifeboat, sort=sort, desc=desc, offset=offset, csv_out=as_csv)
