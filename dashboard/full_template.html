@@ -159,7 +159,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
 <nav aria-label="Sections">
   <a href="#overview">Overview</a><a href="#removals">Proposed removals</a><a href="#backup">Backup check</a><a href="#students">Students</a><a href="#process">How removal works</a><a href="#review">Review</a><a href="#units">Colleges and departments</a>
   <a href="#items">Largest layers</a><a href="#users">Largest owners</a>
-  <a href="#content">Content</a><a href="#accounts">Accounts</a><a href="#people">Multi-Account Holders</a><a href="#quality">Data quality</a><a href="#runs">Runs</a><a href="#removed">Removals done</a><a href="#changes">Changes</a>
+  <a href="#content">Content</a><a href="#accounts">Accounts</a><a href="#entragroups">Entra groups</a><a href="#people">Multi-Account Holders</a><a href="#quality">Data quality</a><a href="#runs">Runs</a><a href="#removed">Removals done</a><a href="#changes">Changes</a>
 </nav>
 
 <section class="panel stack" id="unitview" hidden aria-live="polite">
@@ -357,6 +357,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <div class="listform" id="alist-filters"></div>
     <div class="listbar"><button type="button" id="alist-prev">&lsaquo; Previous</button><button type="button" id="alist-next">Next &rsaquo;</button>
       <span class="note" id="alist-count"></span><a class="pill fbtn" id="alist-csv" href="#">Download CSV (all that match)</a></div>
+    <div class="selsum" id="alist-eg" hidden></div>
     <div class="selsum" id="alist-sel" hidden></div>
     <div class="tw" id="alist-table"></div>
   </div>
@@ -368,6 +369,13 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="tiles" id="av-tiles"></div></div>
   <div class="card"><h3>Details</h3><div class="tw" id="av-details"></div></div>
   <div class="card" id="av-others-block"><h3>Other accounts of the same person</h3><div class="tw" id="av-others"></div></div>
+  <div class="card" id="av-groups-block" hidden><h3 id="av-groups-h">Entra groups</h3>
+    <p class="note">The Entra groups this account's person is in, from the Entra lookups the cleanup has kept: current-affiliation
+      groups (the ones that make an owner current) first and marked, then the rest; below them, groups they have left, with the
+      last lookup that still had them. First seen is the first lookup that had the group, not the day they joined it.
+      Select a group to see everyone in it.</p>
+    <div class="listform"><label>Show <select id="av-groups-show"><option value="all">all, held now first</option><option value="now">held now</option><option value="current">current-affiliation groups held now</option><option value="lost">left</option></select></label></div>
+    <div class="tw" id="av-groups"></div></div>
   <div class="card"><h3 id="av-items-h">Items</h3><p class="note">Select an item to open it in ArcGIS Online (sign-in needed).</p><div class="tw" id="av-items"></div></div>
 </section>
 <section class="panel stack" id="changeview" hidden aria-live="polite">
@@ -402,6 +410,21 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="card" id="links-block" hidden><h3>Accounts tied to their owner by hand</h3><p class="note">The maintainer's links
     (account_owners.csv in the private repository). Each counts fully: the account is its owner's, kept while the owner is
     current. A link stays until its row is removed.</p><div class="tw" id="linkstable"></div></div>
+</section>
+<section class="panel stack" id="entragroups">
+  <div class="card"><h2>Entra groups</h2>
+    <p class="lede">Every Entra group that ArcGIS Online members are in, or have been in, from the Entra lookups the cleanup has
+      kept (kubernetes-config#234). "Current affiliation": a group in the reviewed list whose members count as current
+      (current_affiliation_groups.csv in the private repository). A group held mostly by members who are not current, and not in
+      that list, is worth a look: it may be a missing current-affiliation group. Select a count to see those accounts.</p></div>
+  <div class="card" id="glist-block" hidden><h3>The groups</h3>
+    <p class="note">Members now: accounts in the group in the newest lookup, split by their Entra classification. Left: accounts that
+      were in it in an earlier lookup and are not now. A name is blank until a lookup made with group names has reached the site
+      (from 8 December 2026). Select a column heading to sort.</p>
+    <div class="listform" id="glist-filters"></div>
+    <div class="listbar"><button type="button" id="glist-prev">&lsaquo; Previous</button><button type="button" id="glist-next">Next &rsaquo;</button>
+      <span class="note" id="glist-count"></span><a class="pill fbtn" id="glist-csv" href="#">Download CSV (all that match)</a></div>
+    <div class="tw" id="glist-table"></div></div>
 </section>
 <section class="panel stack" id="removed">
   <div class="card"><h2>Removals done</h2>
@@ -931,7 +954,7 @@ function removedList() {
     { k: "held", label: "Lifeboat owner", show: () => "substituted" },
   ], "removed_by");
 }
-const REDRAW = { removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), backup: () => backupView(), students: () => studentsView() };
+const REDRAW = { removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   if (h.startsWith("chg:") && D.edition === "full") {
@@ -1428,10 +1451,51 @@ function serverList(id, kind, cols, filters, sort, opts = {}) {
       L.offset = 0; draw();
     });
   };
+  L.redraw = () => { L.offset = 0; draw(); };
   draw();
 }
 const muted = s => `<span class="muted">${s}</span>`;
+/* An Entra group filter on the account list (kubernetes-config#234): set from the Entra groups page or an account's
+   groups, shown as a line above the list with a way to clear it. */
+let EG_PENDING = null;
+function egLink(id, name, state, text) {
+  return `<a href="#accounts" class="eg-link" data-eg="${esc(id)}" data-egn="${esc(name || id)}" data-st="${state}">${text}</a>`;
+}
+document.addEventListener("click", e => {
+  const a = e.target.closest && e.target.closest("a.eg-link");
+  if (a) EG_PENDING = { egroup: a.dataset.eg, egroup_state: a.dataset.st, name: a.dataset.egn };
+});
+function applyEgroup() {
+  const L = LISTS.alist;
+  if (!L || !L.redraw) return;
+  const box = $("#alist-eg");
+  if (EG_PENDING) { Object.assign(L.f, { egroup: EG_PENDING.egroup, egroup_state: EG_PENDING.egroup_state }); L.egName = EG_PENDING.name; EG_PENDING = null; L.redraw(); }
+  box.hidden = !L.f.egroup;
+  if (L.f.egroup) {
+    box.innerHTML = `Only accounts ${L.f.egroup_state === "lost" ? "that have <b>left</b>" : "now in"} the Entra group <b>${esc(L.egName || L.f.egroup)}</b> <button type="button">Show every account</button>`;
+    box.querySelector("button").onclick = () => { L.f.egroup = ""; L.f.egroup_state = ""; applyEgroup(); L.redraw(); };
+  }
+}
+function groupList() {
+  serverList("glist", "entragroups", [
+    { h: "Group", s: "name", w: 1, f: r => (r.name ? `<b>${esc(r.name)}</b>` : muted("name not looked up yet")) + `<br><span class="muted small">${esc(r.group_id)}</span>` },
+    { h: "Current affiliation", s: "current_group", f: r => r.current_group ? '<span class="lb lb-confirmed">yes</span>' : muted("no") },
+    { h: "Members now", s: "members_now", n: 1, d: 1, f: r => r.members_now ? egLink(r.group_id, r.name, "now", n(r.members_now)) : muted("0") },
+    { h: "Current", s: "current_now", n: 1, d: 1, f: r => n(r.current_now) },
+    { h: "Not current", s: "not_current_now", n: 1, d: 1, f: r => n(r.not_current_now) },
+    { h: "Share not current", s: "not_current_share", n: 1, d: 1, f: r => r.not_current_share == null ? "" : `${Math.round(r.not_current_share * 100)}%` },
+    { h: "Left", s: "lost", n: 1, d: 1, f: r => r.lost ? egLink(r.group_id, r.name, "lost", n(r.lost)) : muted("0") },
+    { h: "Last left", s: "last_lost", d: 1, f: r => esc(r.last_lost || "") },
+    { h: "First seen", s: "first_seen", d: 1, f: r => esc(r.first_seen || "") },
+  ], [
+    { k: "q", label: "Search", text: "group name or id" },
+    { k: "current", label: "Current affiliation" },
+    { k: "named_only", label: "Has a name" },
+  ], "members_now");
+}
 function accountList() {
+  if (LISTS.alist) { applyEgroup(); return; }
+  setTimeout(applyEgroup, 0);
   serverList("alist", "accounts", [
     { h: "Account", s: "name", w: 1, f: r => who(r.user, "", false) },
     { h: "Classification", s: "classification", f: r => r.classification ? pill(r.classification) : muted("unknown") },
@@ -1553,6 +1617,22 @@ async function renderAccount(key) {
   $("#av-others-block").hidden = !others.length;
   table("#av-others", [{ h: "Account", f: ([k, o]) => who(o.user), w: 1 }, { h: "Last sign-in", f: ([k, o]) => o.last_login || '<span class="muted">never</span>' }, { h: "Login", f: ([k, o]) => o.login === "arcgis" ? "ArcGIS login" : "NetID" },
     { h: "Items", n: 1, f: ([k, o]) => n(o.items) }, { h: "Feature", n: 1, f: ([k, o]) => gb(o.feature_gb) }, { h: "Projected status", f: ([k, o]) => pill(o.projected) }], others);
+  const G = A && A.entra_groups;
+  $("#av-groups-block").hidden = !G;
+  if (G) {
+    const show = $("#av-groups-show"), now = G.filter(g => g[5]);
+    show.value = "all";   // each account opens on every group, whatever the last one showed
+    $("#av-groups-h").textContent = `Entra groups (${n(now.length)} now, ${n(now.filter(g => g[2]).length)} current-affiliation; ${n(G.length - now.length)} left)`;
+    const draw = () => {
+      const v = show.value, rows = G.filter(g => v === "all" || (v === "lost" ? !g[5] : g[5] && (v !== "current" || g[2])));
+      table("#av-groups", [{ h: "Group", w: 1, f: g => egLink(g[0], g[1], g[5] ? "now" : "lost", g[1] ? esc(g[1]) : `<span class="muted">${esc(g[0])}</span>`) },
+        { h: "Current affiliation", f: g => g[2] ? '<span class="lb lb-confirmed">yes</span>' : "" },
+        { h: "Now", f: g => g[5] ? "in it" : '<span class="lb lb-failed">left</span>' },
+        { h: "First seen", f: g => esc(g[3]) }, { h: "Last seen", f: g => esc(g[4]) }], rows);
+      if (!rows.length) $("#av-groups").innerHTML = `<p class="muted">${G.length ? "None of these." : "No Entra groups on record: not found in Entra, or not looked up yet."}</p>`;
+    };
+    show.onchange = draw; draw();
+  }
   const its = A ? A.items : (D.acct_items || {})[key] || [];
   $("#av-items-h").textContent = a.items > its.length ? `Items (largest ${n(its.length)} of ${n(a.items)})` : `Items (${n(its.length)})`;
   table("#av-items", [{ h: "Item", f: x => itemLink(x[0], x[1]), w: 1 }, { h: "Type", f: x => esc(x[2]) }, { h: "Feature", n: 1, f: x => gb(x[3]) }, { h: "File", n: 1, f: x => gb(x[4]) },

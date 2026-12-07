@@ -5,7 +5,8 @@ it never sees the job's own database, which only the job may write (DuckDB allow
 
 What goes in: the snapshots (SNAP_*), the newest member and item reports, RUNS, the person tables the dashboard
 names people from (HIST_Supervisors, HIST_AccountNetIDs, HIST_PersonNames), the account pages the builder writes
-(DASH_*), the Lifeboat check's results (LIFEBOAT_*, AGOL_Group), plus the STATUS_CHANGES view. The rest of the history, and the raw directory and Entra lookups, stay with the job.
+(DASH_*), the Lifeboat check's results (LIFEBOAT_*, AGOL_Group), each member's Entra groups with their names and history
+(ENTRA_Membership, ENTRA_Group, HIST_EntraGroupNames; kubernetes-config#234), plus the STATUS_CHANGES view. The rest of the history, and the raw directory and Entra lookups, stay with the job.
 
 The copy is written beside its final name and moved into place, so the site never opens a half-written file.
 
@@ -27,7 +28,7 @@ from build_dashboard_data import STATUS_CHANGES_VIEW, STUDENT_CHANGES_VIEW  # no
 
 SERVE_NAME = "agol-serve.duckdb"
 TABLES = ["SNAP_MemberStatus", "SNAP_UnitUsage", "SNAP_RemovalSummary", "RUNS",
-          "HIST_Supervisors", "HIST_AccountNetIDs", "HIST_PersonNames", "_meta",
+          "HIST_Supervisors", "HIST_AccountNetIDs", "HIST_PersonNames", "HIST_EntraGroupNames", "_meta",
           # the account pages, written by dashboard/build_full_dashboard.py
           "DASH_Account", "DASH_AccountItems", "DASH_Names", "DASH_ArcgisLogins", "DASH_PersonOf", "DASH_GroupList", "DASH_ViewData", "DASH_Scope", "DASH_Item", "DASH_Contact",
           # the Lifeboat check's results, for the backup review page (pipeline_daily.lifeboat_results)
@@ -78,6 +79,41 @@ WHERE lv.set_id IS NOT NULL
 """
 
 
+# Each member's Entra groups, by name, with history (Dan, 7 December 2026: "track the groups/names and membership per
+# user in the dashboard so I will be able to review them"; kubernetes-config#234). ENTRA_Membership: every group an
+# account has been seen in, from every lookup the job has kept (HIST_EntraID_Status) and the newest (AGOL_EntraID_Status),
+# with the first and last lookup that had it and whether the newest still does (held now, else lost). ENTRA_Group: each group's name (the
+# newest in HIST_EntraGroupNames, else the reviewed current list's), whether it is a current-affiliation group, and its
+# members now and lost, by classification.
+MEMBERSHIP_SQL = """
+CREATE TABLE serve.ENTRA_Membership AS
+WITH snaps AS ({snaps}),
+m AS (SELECT key, lower(trim(unnest(string_split(Groups, ',')))) AS group_id, first_seen, last_seen FROM snaps),
+now AS (SELECT DISTINCT lower(Username) AS key, lower(trim(unnest(string_split(Groups, ',')))) AS group_id
+        FROM job.AGOL_EntraID_Status WHERE COALESCE(Groups, '') <> '')
+SELECT m.key, m.group_id, MIN(m.first_seen) AS first_seen, MAX(m.last_seen) AS last_seen, bool_or(now.key IS NOT NULL) AS held_now
+FROM m LEFT JOIN now ON now.key = m.key AND now.group_id = m.group_id
+WHERE m.group_id <> '' GROUP BY m.key, m.group_id
+-- lost: last seen before the newest lookup. A group last seen on the newest lookup's own date but not in it comes from a
+-- rerun the same day with another lookup (20 October 2026 has three); the newest says it is not held, and it is not lost
+-- either, so it is left out
+HAVING bool_or(now.key IS NOT NULL) OR MAX(m.last_seen) < (SELECT MAX(CAST(updated_date AS DATE)) FROM job.AGOL_EntraID_Status)
+"""
+GROUP_SQL = """
+CREATE TABLE serve.ENTRA_Group AS
+WITH names AS ({names}),
+cur AS (SELECT * FROM (VALUES {current}) v(group_id, name)),
+mem AS (SELECT m.*, a.classification FROM serve.ENTRA_Membership m JOIN serve.DASH_Account a ON a.key = m.key)
+SELECT mem.group_id, COALESCE(n.name, cur.name) AS name, cur.group_id IS NOT NULL AS current_group,
+       COUNT(*) FILTER (WHERE held_now) AS members_now,
+       COUNT(*) FILTER (WHERE held_now AND classification = 'current') AS current_now,
+       COUNT(*) FILTER (WHERE held_now AND classification <> 'current') AS not_current_now,
+       COUNT(*) FILTER (WHERE NOT held_now) AS lost,
+       MIN(first_seen) AS first_seen, MAX(last_seen) FILTER (WHERE NOT held_now) AS last_lost
+FROM mem LEFT JOIN names n ON n.group_id = mem.group_id LEFT JOIN cur ON cur.group_id = mem.group_id
+GROUP BY ALL
+"""
+
 
 def main():
     parser = argparse.ArgumentParser(description="Publish the website's read-only copy of the database.")
@@ -92,6 +128,7 @@ def main():
 
     with db.connect(read_only=True) as con:
         names = [t for t in TABLES if db.exists(con, t)] + [n for n in (db.newest(con, p) for p in NEWEST) if n]
+        current_groups = db.current_groups(con)   # (name, id): the reviewed current-affiliation groups
     # an in-memory connection reads the job's database (read-only) and writes the copy
     with duckdb.connect() as con:
         con.execute(f"ATTACH '{db.db_path()}' AS job (READ_ONLY)")
@@ -117,6 +154,20 @@ def main():
                 con.execute(REMOVED_SQL.format(live=live, hold=LIFEBOAT_HOLD_DAYS,
                                                sub="CASE WHEN g.kind = 'item' THEN COALESCE(lb.owner_substituted, false) ELSE false END" if "owner_substituted" in lb_cols else "false",
                                                lbo="lb.lifeboat_owner" if "lifeboat_owner" in lb_cols else "NULL::VARCHAR"))
+        job_tables = {t for (t,) in con.execute("SELECT table_name FROM duckdb_tables() WHERE database_name = 'job'").fetchall()}
+        if "AGOL_EntraID_Status" in job_tables and "DASH_Account" in names:
+            newest = ("SELECT lower(Username) AS key, Groups, CAST(updated_date AS DATE) AS first_seen, CAST(updated_date AS DATE) AS last_seen "
+                      "FROM job.AGOL_EntraID_Status WHERE COALESCE(Groups, '') <> ''")
+            snaps = newest + (" UNION ALL SELECT lower(Username), Groups, first_seen, last_seen FROM job.HIST_EntraID_Status "
+                              "WHERE COALESCE(Groups, '') <> ''" if "HIST_EntraID_Status" in job_tables else "")
+            con.execute(MEMBERSHIP_SQL.format(snaps=snaps))
+            current = [(gid, name) for name, gid in current_groups]
+            con.execute(GROUP_SQL.format(
+                names="SELECT lower(GroupId) AS group_id, arg_max(Name, LastSeen) AS name FROM job.HIST_EntraGroupNames GROUP BY 1"
+                      if "HIST_EntraGroupNames" in job_tables else "SELECT NULL::VARCHAR AS group_id, NULL::VARCHAR AS name WHERE false",
+                current=", ".join("(" + ", ".join("'" + str(v).replace("'", "''") + "'" for v in pair) + ")" for pair in current)
+                        or "(NULL::VARCHAR, NULL::VARCHAR)"))
+            names += ["ENTRA_Membership", "ENTRA_Group"]
         con.execute("USE serve")
         con.execute(STATUS_CHANGES_VIEW)
         if "dir_found" in [c_[0] for c_ in con.execute("SELECT column_name FROM information_schema.columns WHERE table_catalog = 'serve' AND table_name = 'SNAP_MemberStatus'").fetchall()]:

@@ -136,7 +136,12 @@ def account(con, named, key):
     a = found[0]
     items = [[x[c] for c in ITEM_COLUMNS] for x in rows(con, "SELECT * FROM DASH_AccountItems WHERE key = ? ORDER BY n", [key])]
     others = rows(con, "SELECT * FROM DASH_Account WHERE person = ? AND key <> ? ORDER BY feature_gb DESC, key", [a["person"], key]) if a["person"] else []
-    return {"key": key, "account": {k: v for k, v in a.items() if k != "key"}, "items": items,
+    # its Entra groups, held now and lost, with the lookups that first and last had them (kubernetes-config#234)
+    groups = [[g["group_id"], g["name"], bool(g["current_group"]), str(g["first_seen"] or ""), str(g["last_seen"] or ""), bool(g["held_now"])]
+              for g in rows(con, """SELECT m.group_id, g.name, COALESCE(g.current_group, false) AS current_group, m.first_seen, m.last_seen, m.held_now
+                                    FROM ENTRA_Membership m LEFT JOIN ENTRA_Group g USING (group_id) WHERE m.key = ?
+                                    ORDER BY m.held_now DESC, current_group DESC, g.name IS NULL, lower(g.name), m.group_id""", [key])]         if has(con, "ENTRA_Membership") else None
+    return {"key": key, "account": {k: v for k, v in a.items() if k != "key"}, "items": items, "entra_groups": groups,
             "others": [[o["key"], {k: v for k, v in o.items() if k != "key"}] for o in others],
             **lookups(con, [a["user"], a["supervisor"], *(o["user"] for o in others), *(x[0] for x in items)])}
 
@@ -551,7 +556,7 @@ def _facet(con, table, col):
 
 
 def account_list(con, named, q="", classification="", login="", signin="", role="", owns="", projected="", lifeboat="",
-                 sort="feature_gb", desc=True, offset=0, csv_out=False):
+                 sort="feature_gb", desc=True, offset=0, csv_out=False, egroup="", egroup_state=""):
     """Every account (full edition only), filtered and sorted: name, NetID, account or email (q), Entra classification,
     login type, last sign-in period, role, owns content (yes/no), projected status, and how many of its items have a
     confirmed Lifeboat backup (lifeboat: one of ACCOUNT_LIFEBOAT)."""
@@ -578,6 +583,9 @@ def account_list(con, named, q="", classification="", login="", signin="", role=
         where.append("COALESCE(a.items, 0) > 0" if owns == "yes" else "COALESCE(a.items, 0) = 0")
     if lifeboat in ACCOUNT_LIFEBOAT:
         where.append(ACCOUNT_LIFEBOAT[lifeboat])
+    if egroup and has(con, "ENTRA_Membership"):   # members of one Entra group, now or who have lost it (kubernetes-config#234)
+        where.append(f"a.key IN (SELECT key FROM ENTRA_Membership WHERE group_id = ? AND {'NOT ' if egroup_state == 'lost' else ''}held_now)")
+        params.append(egroup.strip().lower())
     confirmed = "l.state = 'confirmed'" if has(con, "LIFEBOAT_Latest") else "FALSE"
     lb_join = "LEFT JOIN LIFEBOAT_Latest l ON l.item_id = i.item_id" if has(con, "LIFEBOAT_Latest") else ""
     names = "DASH_Names" if has(con, "DASH_Names") else "(SELECT NULL::VARCHAR AS key, NULL::VARCHAR AS name)"
@@ -658,6 +666,34 @@ def item_list(con, named, q="", item_type="", owner_status="", viewed="", share=
     if not csv_out:
         out.update(lookups(con, [x["owner"] for x in found] + [x["item_id"] for x in found]))
     return out
+
+
+GROUP_SORTS = {"members_now": "members_now", "current_group": "current_group", "name": "lower(COALESCE(name, group_id))", "current_now": "current_now",
+               "not_current_now": "not_current_now", "lost": "lost", "last_lost": "last_lost", "first_seen": "first_seen",
+               "not_current_share": "not_current_share"}
+
+
+def entra_group_list(con, named, q="", current="", named_only="", sort="members_now", desc=True, offset=0, csv_out=False):
+    """Every Entra group the members are in or have been in (full edition only; kubernetes-config#234): its name, whether
+    it counts as a current affiliation, and its members now (current and not current) and lost, from ENTRA_Group."""
+    if not named or not has(con, "ENTRA_Group"):
+        return None
+    where, params = ["TRUE"], []
+    if q:
+        where.append("(lower(COALESCE(name, '')) LIKE ? OR group_id LIKE ?)")
+        params += [f"%{q.lower()}%"] * 2
+    if current in ("yes", "no"):
+        where.append("current_group" if current == "yes" else "NOT current_group")
+    if named_only in ("yes", "no"):
+        where.append("name IS NOT NULL" if named_only == "yes" else "name IS NULL")
+    base = f"""SELECT *, CASE WHEN members_now > 0 THEN not_current_now / members_now END AS not_current_share
+               FROM ENTRA_Group WHERE {' AND '.join(where)}"""
+    total, found = _listing(con, base, params, GROUP_SORTS, sort, desc, offset, csv_out)
+    for x in found:
+        x["first_seen"], x["last_lost"] = str(x["first_seen"] or ""), str(x["last_lost"] or "")
+        x["not_current_share"] = None if x["not_current_share"] is None else round(float(x["not_current_share"]), 3)
+    return {"edition": "full", "as_of": str(latest_snapshot(con)[0]), "total": total, "offset": int(offset or 0), "page": LIST_PAGE,
+            "rows": found, "facets": {"current": ["yes", "no"], "named_only": ["yes", "no"]}}
 
 
 REMOVED_SORTS = {"removed_by": "removed_by", "lifeboat_release_on": "lifeboat_release_on", "title": "lower(COALESCE(title, id))",

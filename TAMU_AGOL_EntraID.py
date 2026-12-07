@@ -25,6 +25,8 @@
 # and supervisors it finds to HIST_PersonNames, for the same reason (20 October 2026), and each account's
 # NetID (its Entra userPrincipalName) to HIST_AccountNetIDs, so that every account of one person, ArcGIS
 # logins with any username included, can be assessed together. Turn all three off with --no-history.
+# Since 7 December 2026 it also writes each group's name (kind=group in the .people.csv), recorded in
+# HIST_EntraGroupNames, so the site can show every member's groups by name (kubernetes-config#234).
 #
 # Configuration (.env beside this file):
 #   ENTRA_TENANT          tenant id or primary domain
@@ -60,7 +62,9 @@ from dotenv import load_dotenv
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 GRAPH = "https://graph.microsoft.com/v1.0"
-SCOPES = "https://graph.microsoft.com/User.Read.All offline_access"   # what Connect-MgGraph -Scopes User.Read.All asks for
+# User.Read.All: what Connect-MgGraph -Scopes User.Read.All asks for. GroupMember.Read.All (7 December 2026,
+# kubernetes-config#234): the names of the groups each member is in, not only their ids
+SCOPES = ("https://graph.microsoft.com/User.Read.All https://graph.microsoft.com/GroupMember.Read.All offline_access")
 BATCH_SIZE = 20                       # Graph's limit per $batch request
 USER_FIELDS = "id,userPrincipalName,mail,department,displayName,givenName,surname"
 OUTPUT_COLUMNS = ["Username", "Email", "Name", "EmailsTried", "EntraID_Status", "ManagerEmail",
@@ -360,6 +364,30 @@ def record_names(people, run_date, source):
     print(f"Name history: {len(frame)} names recorded in HIST_PersonNames.")
 
 
+def record_group_names(groups, run_date):
+    """Adds Entra group names to HIST_EntraGroupNames, one row per group id and name, with the dates it was seen; a
+    renamed group gets a new row and keeps the old one (kubernetes-config#234). groups: iterable of (id, name)."""
+    import pandas as pd
+    from agol_db import connect
+
+    rows = {((g or "").strip().lower(), (n or "").strip()) for g, n in groups if (g or "").strip() and (n or "").strip()}
+    if not rows:
+        print("Group names: none in this lookup (made without GroupMember.Read.All?).")
+        return
+    frame = pd.DataFrame(sorted(rows), columns=["GroupId", "Name"])
+    frame["seen"] = run_date
+    with connect() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS HIST_EntraGroupNames (GroupId VARCHAR NOT NULL, Name VARCHAR NOT NULL,
+                       FirstSeen DATE NOT NULL, LastSeen DATE NOT NULL)""")
+        con.register("src", frame)
+        con.execute("""UPDATE HIST_EntraGroupNames t SET LastSeen = GREATEST(t.LastSeen, CAST(s.seen AS DATE)),
+                       FirstSeen = LEAST(t.FirstSeen, CAST(s.seen AS DATE)) FROM src s WHERE t.GroupId = s.GroupId AND t.Name = s.Name""")
+        con.execute("""INSERT INTO HIST_EntraGroupNames SELECT s.GroupId, s.Name, CAST(s.seen AS DATE), CAST(s.seen AS DATE)
+                       FROM src s WHERE NOT EXISTS (SELECT 1 FROM HIST_EntraGroupNames t WHERE t.GroupId = s.GroupId AND t.Name = s.Name)""")
+        con.unregister("src")
+    print(f"Group names: {len(frame)} recorded in HIST_EntraGroupNames.")
+
+
 def record_netids(pairs, run_date):
     """Adds (AGOL username, NetID) pairs to HIST_AccountNetIDs; the NetID is the Entra userPrincipalName the
     account matched, whatever address matched it. One row per pair, with the dates it was seen."""
@@ -424,7 +452,7 @@ def record_history_from_files(lookup_csv_path, run_date=None):
     run_date = run_date or date.fromtimestamp(os.path.getmtime(lookup_csv_path))
     with open(lookup_csv_path, encoding="utf-8-sig", newline="") as fh:
         rows = [{k: (v or "") for k, v in r.items()} for r in csv.DictReader(fh)]
-    names, netids = [], []
+    names, netids, groups = [], [], []
     if os.path.exists(people_file(lookup_csv_path)):
         with open(people_file(lookup_csv_path), encoding="utf-8", newline="") as fh:
             for r in csv.DictReader(fh):
@@ -432,9 +460,12 @@ def record_history_from_files(lookup_csv_path, run_date=None):
                     names.append((r["key"], r["first"], r["last"], r["display"]))
                 elif r["kind"] == "netid":
                     netids.append((r["key"], r["first"]))
+                elif r["kind"] == "group":   # an Entra group's id and name (kubernetes-config#234)
+                    groups.append((r["key"], r["first"]))
     record_supervisors(rows, run_date)
     record_names(names, run_date, "TAMU_AGOL_EntraID.py")
     record_netids(netids, run_date)
+    record_group_names(groups, run_date)
 
 
 # Main
@@ -513,11 +544,11 @@ def main():
     # 3. Supervisor and groups for every matched account.
     ids = {user["id"] for user, _ in found.values()}
     manager_specs = {f"m{uid}": {"url": f"/users/{uid}/manager?$select=mail,department,displayName,givenName,surname"} for uid in ids}
-    group_specs = {f"g{uid}": {"url": f"/users/{uid}/memberOf?$select=id&$top=999"} for uid in ids}
+    group_specs = {f"g{uid}": {"url": f"/users/{uid}/memberOf?$select=id,displayName&$top=999"} for uid in ids}
     extra = run_all(auth, {**manager_specs, **group_specs}, args.workers, "supervisors and groups")
 
     run_date = date.today()
-    rows, errors, names, netids = [], [], [], []
+    rows, errors, names, netids, group_names = [], [], [], [], {}
     for i, member in enumerate(members):
         emails = tried[i]
         row = {"Username": member.get("Username", ""), "Email": member.get("Email", ""), "Name": member.get("Name", ""),
@@ -531,6 +562,7 @@ def main():
             if m_status in (429,) or g_status in (429,):
                 errors.append(row["Username"])
             groups = get_all_pages(auth, None, g_body) if g_status == 200 else []
+            group_names.update({g["id"]: g["displayName"] for g in groups if g.get("id") and g.get("displayName")})
             row.update({
                 "EntraID_Status": 1,
                 "UserDepartment": user.get("department") or "",
@@ -566,7 +598,9 @@ def main():
     with open(people_path, "w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh, quoting=csv.QUOTE_ALL)
         writer.writerow(["kind", "key", "first", "last", "display"])
-        writer.writerows([["name", *n] for n in names] + [["netid", u, n, "", ""] for u, n in netids])
+        writer.writerows([["name", *n] for n in names] + [["netid", u, n, "", ""] for u, n in netids]
+                         + [["group", g, name, "", ""] for g, name in sorted(group_names.items())])
+    print(f"{len(group_names)} group names written beside the lookup.")
 
     if not args.no_history:
         record_history_from_files(args.output_csv_path, run_date)
