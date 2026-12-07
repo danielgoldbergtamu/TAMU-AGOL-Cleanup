@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
 
 TABLES = ["LIFEBOAT_Check", "AGOL_Group", "LIFEBOAT_Runs",
+          "LIFEBOAT_AccountCheck", "LIFEBOAT_GroupCheck",   # the audit trail (kubernetes-config#236, 7 December 2026)
           "DELETE_Set", "DELETE_Action"]   # the deletion ledger (tools/delete_ledger.py, 7 December 2026)
 
 

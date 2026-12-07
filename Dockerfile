@@ -2,6 +2,9 @@
 # Holds code only: the database, reports, the private lookup tables and every secret are given
 # to the container at run time (volumes and environment), never built in.
 FROM python:3.12-slim
+# the commit the image was built from, recorded in every Lifeboat check's evidence (kubernetes-config#236)
+ARG GIT_SHA=unknown
+ENV AGOL_CODE_VERSION=$GIT_SHA
 
 # Run dates and report dates are US Central, as on the workstation (times are recorded in US Central).
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \

@@ -90,7 +90,49 @@ def entra_lookup(run):
 LIFEBOAT_KEYS = {"LIFEBOAT_Check": ["run_id", "item_id"], "AGOL_Group": ["run_id", "group_id"], "LIFEBOAT_Runs": ["run_id"],
                  "LIFEBOAT_RestoredYears": ["exported_at", "year"],
                  # the deletion ledger (tools/delete_ledger.py, 7 December 2026), handed over with the check's results
-                 "DELETE_Set": ["set_id"], "DELETE_Action": ["set_id", "run_id", "target_id"]}
+                 "DELETE_Set": ["set_id"], "DELETE_Action": ["set_id", "run_id", "target_id"],
+                 # the audit trail (kubernetes-config#236): each account's and group's verification
+                 "LIFEBOAT_AccountCheck": ["run_id", "account"], "LIFEBOAT_GroupCheck": ["run_id", "group_id"]}
+# how long a dry run waits for a check made before it to arrive before it is recorded as having none
+EVIDENCE_GRACE_DAYS = 2
+
+
+def freeze_evidence():
+    """Copies into DELETE_Evidence, once, the evidence each run of a deletion set relied on (Dan, 7 December 2026, 3A;
+    kubernetes-config#236): for every item or account a dry run or live run acted on, the newest check made at or
+    before that run, with its SHA-256, so the proof stays with the set after the original is deleted. Append-only: a
+    row is never changed. A target with no check before its run gets a row saying so, once EVIDENCE_GRACE_DAYS have
+    passed (a check made earlier may still be on its way from the sweep)."""
+    with db.connect() as con:
+        if not (db.exists(con, "DELETE_Action") and db.exists(con, "LIFEBOAT_Check")):
+            return 0
+        if not con.execute("SELECT COUNT(*) FROM duckdb_columns() WHERE table_name = 'LIFEBOAT_Check' AND column_name = 'evidence'").fetchone()[0]:
+            return 0
+        con.execute("""CREATE TABLE IF NOT EXISTS DELETE_Evidence (set_id VARCHAR, run_id VARCHAR, target_kind VARCHAR, target_id VARCHAR,
+                       frozen_at TIMESTAMP, check_run_id VARCHAR, checked_at TIMESTAMP, agol_url VARCHAR, lifeboat_url VARCHAR,
+                       passed BOOLEAN, evidence VARCHAR, evidence_sha256 VARCHAR, note VARCHAR)""")
+        before = con.execute("SELECT COUNT(*) FROM DELETE_Evidence").fetchone()[0]
+        todo = """SELECT a.set_id, a.run_id, a.target_kind, a.target_id, a.acted_at FROM DELETE_Action a
+                  WHERE NOT EXISTS (SELECT 1 FROM DELETE_Evidence e WHERE e.set_id = a.set_id AND e.run_id = a.run_id AND e.target_id = a.target_id)"""
+        con.execute(f"""INSERT INTO DELETE_Evidence
+            SELECT set_id, run_id, target_kind, target_id, now(), check_run_id, checked_at, agol_url, lifeboat_url, passed, evidence, evidence_sha256, NULL
+            FROM (SELECT t.*, k.run_id AS check_run_id, k.checked_at, k.agol_url, k.lifeboat_url, k.passed, k.evidence, k.evidence_sha256,
+                         ROW_NUMBER() OVER (PARTITION BY t.set_id, t.run_id, t.target_id ORDER BY k.checked_at DESC) AS rn
+                  FROM ({todo}) t JOIN LIFEBOAT_Check k ON k.item_id = t.target_id AND k.checked_at <= t.acted_at AND k.evidence IS NOT NULL
+                  WHERE t.target_kind = 'item') WHERE rn = 1""")
+        if db.exists(con, "LIFEBOAT_AccountCheck"):
+            con.execute(f"""INSERT INTO DELETE_Evidence
+                SELECT set_id, run_id, target_kind, target_id, now(), check_run_id, verified_at, agol_profile_url, lifeboat_profile_url, complete,
+                       evidence, evidence_sha256, NULL
+                FROM (SELECT t.*, k.run_id AS check_run_id, k.verified_at, k.agol_profile_url, k.lifeboat_profile_url, k.complete, k.evidence,
+                             k.evidence_sha256, ROW_NUMBER() OVER (PARTITION BY t.set_id, t.run_id, t.target_id ORDER BY k.verified_at DESC) AS rn
+                      FROM ({todo}) t JOIN LIFEBOAT_AccountCheck k ON lower(k.account) = lower(t.target_id) AND k.verified_at <= t.acted_at
+                      WHERE t.target_kind = 'account') WHERE rn = 1""")
+        con.execute(f"""INSERT INTO DELETE_Evidence
+            SELECT set_id, run_id, target_kind, target_id, now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                   'no Lifeboat check with evidence was made before this run'
+            FROM ({todo}) t WHERE t.acted_at < now() - INTERVAL {EVIDENCE_GRACE_DAYS} DAY""")
+        return con.execute("SELECT COUNT(*) FROM DELETE_Evidence").fetchone()[0] - before
 
 
 def lifeboat_results(run):
@@ -131,7 +173,10 @@ def lifeboat_results(run):
             con.execute("INSERT OR REPLACE INTO _meta VALUES (?, ?)", [f"lifeboat_ingested:{digest}", f"{path} at {datetime.datetime.now():%Y-%m-%d %H:%M}"])
         print(f"Lifeboat check results from {os.path.basename(path)}: added {added}")
         taken.append(os.path.basename(path))
-    run.note(lifeboat_results=taken)
+    frozen = freeze_evidence()
+    if frozen:
+        print(f"deletion ledger: evidence frozen for {frozen} targets (DELETE_Evidence)")
+    run.note(lifeboat_results=taken, evidence_frozen=frozen)
     return taken
 
 

@@ -28,6 +28,9 @@ header h1 { font-size: 1.7rem; margin: 0; letter-spacing: -0.01em; text-wrap: ba
 .badge.full { color: var(--limit); } .badge.published { color: var(--ok); }
 nav { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 3; background: var(--bg); border-bottom: 1px solid var(--line); padding-block: 8px; display: flex; gap: 4px 14px; flex-wrap: wrap; font-size: .86rem; }
 nav a { color: var(--ink-2); text-decoration: none; padding: 2px 0; }
+nav { flex-direction: column; gap: 2px; }
+nav .navrow { display: flex; flex-wrap: wrap; gap: 2px 14px; align-items: baseline; }
+nav .navlabel { width: 5.5rem; flex: none; font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
 nav a:hover, nav a:focus-visible { color: var(--ink); text-decoration: underline; }
 nav a.active { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--maroon); }
 nav { padding-block: 10px; } nav a { padding: 4px 2px; }
@@ -75,6 +78,7 @@ a.small { font-size: .78rem; font-weight: 400; margin-left: 8px; color: var(--cu
 .chart rect.seg:hover { stroke: var(--ink); stroke-width: 1.5; }
 tr.dept .toggle { all: unset; cursor: pointer; color: var(--ink-3); width: 1.2em; display: inline-block; } tr.dept .toggle:focus-visible { outline: 2px solid var(--current); }
 tr.unit .toggle { all: unset; cursor: pointer; color: var(--ink-3); width: 1.2em; display: inline-block; } tr.unit .toggle:focus-visible { outline: 2px solid var(--current); }
+.tw-head { margin-bottom: 6px; }
 .tw.tall { max-height: 75vh; overflow-y: auto; } .tw.tall th { position: sticky; top: 0; background: var(--panel); }
 th.sortable { cursor: pointer; } th.sortable:hover { color: var(--ink); }
 .filterbar { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0 0 8px; }
@@ -157,9 +161,10 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   </div>
 </header>
 <nav aria-label="Sections">
-  <a href="#overview">Overview</a><a href="#removals">Proposed removals</a><a href="#backup">Backup check</a><a href="#students">Students</a><a href="#process">How removal works</a><a href="#review">Review</a><a href="#units">Colleges and departments</a>
-  <a href="#items">Largest layers</a><a href="#users">Largest owners</a>
-  <a href="#content">Content</a><a href="#accounts">Accounts</a><a href="#entragroups">Entra groups</a><a href="#people">Multi-Account Holders</a><a href="#quality">Data quality</a><a href="#runs">Runs</a><a href="#removed">Removals done</a><a href="#changes">Changes</a>
+  <div class="navrow"><span class="navlabel">Status</span><a href="#overview">Overview</a><a href="#units">Colleges and departments</a><a href="#changes">Changes</a><a href="#quality">Data quality</a><a href="#runs">Runs</a></div>
+  <div class="navrow"><span class="navlabel">People</span><a href="#accounts">Accounts</a><a href="#users">Largest owners</a><a href="#people">Multi-Account Holders</a><a href="#students">Students</a><a href="#entragroups">Entra groups</a></div>
+  <div class="navrow"><span class="navlabel">Content</span><a href="#content">Content</a><a href="#items">Largest layers</a></div>
+  <div class="navrow"><span class="navlabel">Removal</span><a href="#process">How removal works</a><a href="#removals">Proposed removals</a><a href="#review">Review</a><a href="#backup">Backup check</a><a href="#batch">Delete batch</a><a href="#removed">Removals done</a></div>
 </nav>
 
 <section class="panel stack" id="unitview" hidden aria-live="polite">
@@ -248,7 +253,9 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <p class="note">Not used, on purpose: <b>last viewed</b> (bots read almost every layer daily), research or records checks (users were told not to keep research data in ArcGIS Online), and ownership transfer (a known supervisor is told before any removal).</p></div>
   <div class="card"><h3>Checked items</h3>
     <div class="controls"><label for="bk-q">Search <input id="bk-q" type="search" placeholder="title, owner, type, group"></label><span>Showing <b id="bk-shown"></b></span></div>
+    <div class="selsum" id="bk-sel"></div>
     <div class="tw tall" id="bk-list"></div></div>
+
   <div class="card bk-detail" id="bk-detail" hidden></div>
 </section>
 
@@ -335,6 +342,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <div class="listform" id="ilist-filters"></div>
     <div class="listbar"><button type="button" id="ilist-prev">&lsaquo; Previous</button><button type="button" id="ilist-next">Next &rsaquo;</button>
       <span class="note" id="ilist-count"></span><a class="pill fbtn" id="ilist-csv" href="#">Download CSV (all that match)</a></div>
+    <div class="selsum" id="ilist-sel" hidden></div>
     <div class="tw" id="ilist-table"></div>
   </div>
 </section>
@@ -369,6 +377,10 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="tiles" id="av-tiles"></div></div>
   <div class="card"><h3>Details</h3><div class="tw" id="av-details"></div></div>
   <div class="card" id="av-others-block"><h3>Other accounts of the same person</h3><div class="tw" id="av-others"></div></div>
+  <div class="card" id="av-lb-block" hidden><h3>Lifeboat verification</h3>
+    <p class="note">The newest check of this account against the Lifeboat (the audit trail, kubernetes-config#236): its
+      Lifeboat account, its items in the restored years and how many are confirmed, and the groups it owns and their Lifeboat
+      copies, sealed with a SHA-256 when it was recorded.</p><div id="av-lb"></div></div>
   <div class="card" id="av-groups-block" hidden><h3 id="av-groups-h">Entra groups</h3>
     <p class="note">The Entra groups this account's person is in, from the Entra lookups the cleanup has kept: current-affiliation
       groups (the ones that make an owner current) first and marked, then the rest; below them, groups they have left, with the
@@ -426,6 +438,18 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
       <span class="note" id="glist-count"></span><a class="pill fbtn" id="glist-csv" href="#">Download CSV (all that match)</a></div>
     <div class="tw" id="glist-table"></div></div>
 </section>
+<section class="panel stack" id="batch">
+  <div class="card"><h2>Delete batch</h2>
+    <p class="lede">The items and accounts you have added from the Backup check, Content and Accounts pages, kept in this
+      browser until you empty them. The batch deletes nothing. Download each half as a set file and record it with the
+      delete tool (tools/delete_ledger.py new-set), with the reason and your written approval; its dry run then freezes each
+      one's Lifeboat evidence with the set, and "Removals done" shows it.</p>
+    <p class="note">What can be added: items with a confirmed Lifeboat backup whose owner is not current (on the Backup check
+      page, standing "no current users"), and accounts that are not current. Check the "Shared" column: an item shared with
+      the organization, the public or a group may still be in use; the Backup check page shows who.</p></div>
+  <div class="card"><h3>Items</h3><div class="selsum" id="batch-items-sum"></div><div class="tw" id="batch-items"></div></div>
+  <div class="card"><h3>Accounts</h3><div class="selsum" id="batch-accounts-sum"></div><div class="tw" id="batch-accounts"></div></div>
+</section>
 <section class="panel stack" id="removed">
   <div class="card"><h2>Removals done</h2>
     <p class="lede">The deletion ledger: every set of items or accounts put up for deletion, why, who approved it and in what words,
@@ -445,7 +469,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   </div>
   <div class="card"><h3>Sets</h3><div class="tw" id="rd-sets"></div></div>
   <div class="card" id="rd-detail" hidden><h3 id="rd-h"></h3><p class="note" id="rd-about"></p>
-    <div class="selbar"><label>Run <select id="rd-run"></select></label><button type="button" id="rd-csv">Download CSV of this run</button></div>
+    <div class="selbar"><label>Run <select id="rd-run"></select></label><button type="button" id="rd-csv">Download CSV of this run</button><a class="pill fbtn" id="rd-evidence" href="#">Download the set's evidence (CSV)</a></div>
     <div class="tw" id="rd-actions"></div></div>
 </section>
 
@@ -574,16 +598,25 @@ function table(el, cols, rows, state) {
     `<div class="fgroup${st.filters[i] ? " on" : ""}" role="group" aria-label="Show only one ${esc(cols[i].h)}"><span class="flabel">${esc(cols[i].h)}</span>`
     + btn(i, "", "All", rows.length, "") + vals.map(([v, k]) => btn(i, v, v, k, slug(v))).join("") + `</div>`).join("")}</div>` : "";
   const note = active.length ? `<p class="note filtered">Showing ${n(shown.length)} of ${n(rows.length)}. <a href="#" class="clear-filters">Show all</a></p>` : "";
-  box.innerHTML = `${filterBar}${note}<table><thead><tr>${cols.map((c, i) => `<th class="sortable${c.n ? " n" : ""}" title="Sort by this column">${c.h}${i === st.col ? (st.dir === 1 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead><tbody>${
+  // a scrolling table keeps its filters above the scroll, so they stay in view (Dan, 7 December 2026)
+  let head = box;
+  if (box.classList.contains("tall")) {
+    head = box.previousElementSibling && box.previousElementSibling.classList.contains("tw-head") ? box.previousElementSibling : null;
+    if (!head) { head = document.createElement("div"); head.className = "tw-head"; box.before(head); }
+    head.innerHTML = filterBar + note;
+  }
+  box._shown = shown;
+  box.innerHTML = `${head === box ? filterBar + note : ""}<table><thead><tr>${cols.map((c, i) => `<th class="sortable${c.n ? " n" : ""}" title="Sort by this column">${c.h}${i === st.col ? (st.dir === 1 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead><tbody>${
     shown.map(r => `<tr>${cols.map(c => `<td class="${c.n ? "n" : ""}${c.w ? " wtext" : ""}">${c.f ? c.f(r) : esc(r[c.k])}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   box.querySelectorAll("th.sortable").forEach((th, i) => th.onclick = () =>
     table(el, cols, rows, { ...st, col: i, dir: i === st.col ? -st.dir : (cols[i].n ? -1 : 1) }));
-  box.querySelectorAll("button.fbtn").forEach(b => b.onclick = () => {   // a second click on the chosen one shows all again
+  head.querySelectorAll("button.fbtn").forEach(b => b.onclick = () => {   // a second click on the chosen one shows all again
     const v = (st.filters[b.dataset.col] || "") === b.dataset.v ? "" : b.dataset.v;
     table(el, cols, rows, { ...st, filters: { ...st.filters, [b.dataset.col]: v } });
   });
-  const clear = box.querySelector(".clear-filters");
+  const clear = head.querySelector(".clear-filters");
   if (clear) clear.onclick = e => { e.preventDefault(); table(el, cols, rows, { ...st, filters: {} }); };
+  if (state && state.onRender) state.onRender(shown);
 }
 function tip(e, html) { const t = $("#tip"); t.innerHTML = html; t.hidden = false; const x = e.clientX ?? e.target.getBoundingClientRect().left + 200, y = e.clientY ?? e.target.getBoundingClientRect().top;
   t.style.left = Math.min(x + 14, innerWidth - t.offsetWidth - 8) + "px"; t.style.top = Math.max(8, Math.min(y + 14, innerHeight - t.offsetHeight - 8)) + "px"; }
@@ -813,16 +846,23 @@ async function backupView() {
   const yrs = Object.entries(X.restored_years || {});
   $("#bk-about").innerHTML = (X.last_run ? `Last check ${esc(X.last_run.at.slice(0, 16))} (years ${esc(X.last_run.from_year)} to ${esc(X.last_run.to_year)}). ` : "")
     + `Years restored to the Lifeboat (reviewed list): ${yrs.length ? yrs.map(([y, [o, w]]) => `<span title="${esc(o + "; " + w)}">${esc(y)}</span>`).join(", ") : "none yet"}.`;
-  const cols = [{ h: "Year", n: 1, k: "year" }, { h: "Item", f: r => `${itemLink(r.item_id, r.title)}<br><span class="muted small">${esc(r.item_type)}</span>`, w: 1 },
+  const cols = [{ h: "", f: r => `<input type="checkbox" class="bk-sel" value="${esc(r.item_id)}"${BK.chosen.has(r.item_id) ? " checked" : ""} aria-label="Select ${esc(r.title)}">` },
+    { h: "Year", n: 1, k: "year" }, { h: "Item", f: r => `${itemLink(r.item_id, r.title)}<br><span class="muted small">${esc(r.item_type)}</span>`, w: 1 },
     { h: "Owner", f: r => who(r.owner, "", true, true), w: 1 }, { h: "Owner status", f: r => clsPill(r.owner_status, r.owner) },
     { h: "Who current can use it", f: bkUsers, w: 1 }, { h: "Shared with", f: bkShare },
+    { h: "Feature", n: 1, f: r => gb(r.size[0]) }, { h: "File", n: 1, f: r => gb(r.size[1]) },
     { h: "Uses", n: 1, f: r => n(r.depends_on.length) }, { h: "Used by", n: 1, f: r => n(r.used_by.length) },
     { h: "Backup", f: bkResult, w: 1 }, { h: "Warnings", f: r => esc(r.warnings.join("; ")), w: 1 },
     { h: "Standing", f: r => pill(r.standing) }, { h: "", f: r => `<button type="button" class="pill fbtn" data-bk="${esc(r.item_id)}">details</button>` }];
   const filter = () => { const q = $("#bk-q").value.toLowerCase();
     const rows = I.filter(r => !q || [r.title, r.owner, r.item_type, r.standing, ...r.groups.map(g => g.title)].join(" ").toLowerCase().includes(q));
-    $("#bk-shown").textContent = n(rows.length); table("#bk-list", cols, rows); };
+    $("#bk-shown").textContent = n(rows.length); table("#bk-list", cols, rows, { onRender: () => bkSelSync() }); };
   $("#bk-q").oninput = filter; filter();
+  $("#bk-list").addEventListener("change", e => {
+    const c = e.target; if (!c.classList || !c.classList.contains("bk-sel")) return;
+    c.checked ? BK.chosen.add(c.value) : BK.chosen.delete(c.value); bkSelSync();
+  });
+  bkBatchDraw();
   const pct = (a, b) => b ? `${Math.round(100 * a / b)}%` : "";
   table("#bk-coverage", [{ h: "Year", n: 1, k: "year" }, { h: "Restored", f: v => v.restored ? "yes" : '<span class="muted">not yet</span>' },
     { h: "Items", n: 1, f: v => n(v.items) }, { h: "Checked", n: 1, f: v => `${n(v.checked)} <span class="muted small">${pct(v.checked, v.items)}</span>` },
@@ -830,6 +870,137 @@ async function backupView() {
     { h: "Not in the Lifeboat", n: 1, f: v => n(v.not_in_lifeboat) }, { h: "Not checked yet", n: 1, f: v => n(Math.max(0, v.items - v.checked)) },
     { h: "Last checked", f: v => esc((v.last || "").slice(0, 16)) }], X.coverage || []);
   $("#bk-list").addEventListener("click", e => { const id = e.target?.dataset?.bk; if (id) backupDetail(id); });
+}
+/* The checklist and the delete batch on the Backup check page (Dan, 7 December 2026: "add the size columns to this
+   checked items table, as well as a checkbox that will summarize the size of the selected items, and a button to add
+   them to a batch to delete"). The batch is kept in this browser; it deletes nothing. */
+BK.chosen = new Set();
+const bkSum = (rows, i) => rows.reduce((a, r) => a + (+r.size[i] || 0), 0);
+function bkSelSync() {
+  const rows = BK.data.items.filter(r => BK.chosen.has(r.item_id)), shown = $("#bk-list")._shown || [];
+  const by = {}; rows.forEach(r => { by[r.standing] = (by[r.standing] || 0) + 1; });
+  $("#bk-sel").innerHTML = `<b>${n(rows.length)} selected</b>${rows.length ? ` &middot; feature ${gb(bkSum(rows, 0))} &middot; file ${gb(bkSum(rows, 1))} &middot; `
+      + Object.entries(by).map(([s, k]) => `${n(k)} ${esc(s)}`).join(", ") : ' <span class="muted">Tick items below, or select every one shown.</span>'}
+    <div><button type="button" data-a="shown">Select all ${n(shown.length)} shown</button><button type="button" data-a="clear"${rows.length ? "" : " disabled"}>Clear selection</button>`
+    + `<button type="button" data-a="add"${rows.length ? "" : " disabled"}>Add selected to the delete batch</button> <a href="#batch">Delete batch (${n(batchCount())})</a></div>`;
+  const box = $("#bk-sel");
+  box.querySelector('[data-a="shown"]').onclick = () => { shown.forEach(r => BK.chosen.add(r.item_id)); bkTicks(); bkSelSync(); };
+  box.querySelector('[data-a="clear"]').onclick = () => { BK.chosen.clear(); bkTicks(); bkSelSync(); };
+  box.querySelector('[data-a="add"]').onclick = () => {
+    batchAdd("items", rows, r => r.standing === "no current users" ? "" : `standing: ${r.standing}`, r => ({ item_id: r.item_id, title: r.title,
+      item_type: r.item_type, owner: r.owner, owner_status: r.owner_status, backup_year: r.year, feature_gb: r.size[0], file_gb: r.size[1],
+      share: r.access, standing: r.standing, lifeboat_backup: r.passed ? "confirmed" : "failed", lifeboat_checked: r.checked_at, from_page: "Backup check" }));
+    BK.chosen.clear(); bkTicks(); bkSelSync();
+  };
+}
+function bkTicks() { $("#bk-list").querySelectorAll("input.bk-sel").forEach(c => { c.checked = BK.chosen.has(c.value); }); }
+
+/* The delete batch (Dan, 7 December 2026): items and accounts picked on the Backup check, Content and Accounts pages,
+   kept in this browser until emptied, shown on the Delete batch page. It deletes nothing: each half downloads as a
+   set file for the delete tool (tools/delete_ledger.py new-set), which needs the maintainer's written approval; a dry
+   run then freezes each target's Lifeboat evidence with the set (kubernetes-config#236). Only what can be removed
+   goes in: items with a confirmed Lifeboat backup whose owner is not current (on the Backup check page, standing "no
+   current users"), and accounts that are not current. */
+const BATCH_KEY = "agol-delete-batch";
+function batchGet() {
+  let b = {}; try { b = JSON.parse(localStorage.getItem(BATCH_KEY) || "{}"); } catch { b = {}; }
+  if (!b.items && !b.accounts) b = { items: b, accounts: {} };   // the first version kept items only
+  b.items = b.items || {}; b.accounts = b.accounts || {};
+  return b;
+}
+const batchCount = () => { const b = batchGet(); return Object.keys(b.items).length + Object.keys(b.accounts).length; };
+function batchPut(b) { localStorage.setItem(BATCH_KEY, JSON.stringify(b)); batchBadge(); }
+document.addEventListener("DOMContentLoaded", () => batchBadge());
+function batchBadge() { const a = document.querySelector('nav a[href="#batch"]'); if (a) a.textContent = `Delete batch (${n(batchCount())})`; }
+function batchAdd(kind, rows, why, shape) {
+  const b = batchGet(), now = new Date().toISOString(), left = {};
+  let added = 0;
+  for (const r of rows) {
+    const w = why(r); if (w) { left[w] = (left[w] || 0) + 1; continue; }
+    const x = { ...shape(r), added_to_batch: now };
+    b[kind][kind === "items" ? x.item_id : x.key] = x; added++;
+  }
+  batchPut(b);
+  const out = Object.entries(left).map(([w, k]) => `${k} (${w})`).join(", ");
+  alert(`${added} added to the delete batch.` + (out ? ` Left out: ${out}.` : ""));
+}
+function batchCsv(kind, rows) {
+  const made = new Date(), stamp = made.toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+  const q = v => { const s = String(v ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const head = kind === "items"
+    ? ["item_id", "title", "item_type", "owner", "owner_status", "backup_year", "feature_gb", "file_gb", "share", "standing", "lifeboat_backup", "lifeboat_checked", "from_page", "added_to_batch"]
+    : ["key", "user", "classification", "last_login", "items", "lb_items", "lb_backed", "feature_gb", "file_gb", "groups_owned", "protected", "from_page", "added_to_batch"];
+  const lines = [`# PROPOSED, not approved for deletion. Made ${made.toISOString()} on the AGOL Cleanup site from the delete batch: ${rows.length} ${kind}.`,
+    head.join(","), ...rows.map(r => head.map(k => q(r[k])).join(","))];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\r\n") + "\r\n"], { type: "text/csv" }));
+  a.download = `PROPOSED-deletions_batch-${kind}_${stamp}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function batchView() {
+  const b = batchGet();
+  for (const kind of ["items", "accounts"]) {
+    const rows = Object.values(b[kind]), sum = k => rows.reduce((a, r) => a + (+r[k] || 0), 0);
+    const box = $(`#batch-${kind}-sum`);
+    box.innerHTML = `<b>${n(rows.length)} ${kind}</b>${rows.length ? ` &middot; feature ${gb(sum("feature_gb"))} &middot; file ${gb(sum("file_gb"))}`
+        + (kind === "items" ? ` &middot; ${n(new Set(rows.map(r => r.owner)).size)} owners` : ` &middot; ${n(sum("lb_backed"))} of ${n(sum("lb_items"))} items backed up`) : ' <span class="muted">Empty.</span>'}
+      <div><button type="button" data-a="csv"${rows.length ? "" : " disabled"}>Download as a set file</button><button type="button" data-a="empty"${rows.length ? "" : " disabled"}>Empty</button></div>`;
+    box.querySelector('[data-a="csv"]').onclick = () => batchCsv(kind, rows);
+    box.querySelector('[data-a="empty"]').onclick = () => { if (!confirm(`Empty the ${rows.length} ${kind} from the batch?`)) return; const x = batchGet(); x[kind] = {}; batchPut(x); batchView(); };
+    const rm = r => `<button type="button" class="pill fbtn" data-rm="${esc(kind === "items" ? r.item_id : r.key)}">remove</button>`;
+    const added = r => esc(String(r.added_to_batch).slice(0, 16).replace("T", " ")) + `<br><span class="muted small">${esc(r.from_page || "")}</span>`;
+    table(`#batch-${kind}`, kind === "items"
+      ? [{ h: "Item", f: r => `${itemLink(r.item_id, r.title)}<br><span class="muted small">${esc(r.item_type)}</span>`, w: 1 }, { h: "Owner", f: r => who(r.owner, "", true, true), w: 1 },
+         { h: "Owner status", f: r => r.owner_status ? pill(r.owner_status) : "" }, { h: "Shared", f: r => esc(r.share || "") }, { h: "Year", n: 1, k: "backup_year" },
+         { h: "Feature", n: 1, f: r => gb(r.feature_gb) }, { h: "File", n: 1, f: r => gb(r.file_gb) }, { h: "Added", f: added }, { h: "", f: rm }]
+      : [{ h: "Account", f: r => who(r.user, "", false), w: 1 }, { h: "Classification", f: r => r.classification ? pill(r.classification) : "" },
+         { h: "Last sign-in", f: r => r.last_login ? esc(String(r.last_login).slice(0, 10)) : muted("never") }, { h: "Items", n: 1, f: r => n(r.items || 0) },
+         { h: "Backed up", n: 1, f: r => r.lb_items ? `${n(r.lb_backed)} of ${n(r.lb_items)}` : muted("no items") }, { h: "Feature", n: 1, f: r => gb(r.feature_gb) },
+         { h: "Groups owned", n: 1, f: r => n(r.groups_owned || 0) }, { h: "Added", f: added }, { h: "", f: rm }], rows);
+    $(`#batch-${kind}`).onclick = e => { const id = e.target?.dataset?.rm; if (!id) return; const x = batchGet(); delete x[kind][id]; batchPut(x); batchView(); };
+  }
+}
+async function accountEvidence(user) {
+  const block = $("#av-lb-block"); block.hidden = true;
+  const res = await fetch(`/api/v1/evidence/account/${encodeURIComponent(user)}`, { credentials: "same-origin" }).catch(() => null);
+  if (!res || !res.ok) return;
+  const X = await res.json(), E = X.evidence || {};
+  const link = (u, t) => u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>` : '<span class="muted">none</span>';
+  block.hidden = false;
+  $("#av-lb").innerHTML = `<dl><dt>Verified</dt><dd>${esc(X.verified_at)} (check version ${esc(E.check_version)}, code ${esc(E.code)}, run ${esc(X.run_id)})</dd>
+    <dt>Complete</dt><dd>${X.complete ? '<span class="bk-ok">yes</span>: every item confirmed and every group it owns is in the Lifeboat' : '<b class="bk-bad">no</b>'}</dd>
+    <dt>Accounts</dt><dd>${link(X.agol_profile_url, "ArcGIS Online profile")} &middot; ${X.lifeboat_account_exists ? link(X.lifeboat_profile_url, "Lifeboat profile") : "no Lifeboat account"}</dd>
+    <dt>Items (${esc((E.years || []).join("–"))})</dt><dd>${n(X.items_confirmed)} of ${n(X.items)} confirmed${X.items_substituted ? `, ${n(X.items_substituted)} held under another account` : ""}</dd>
+    <dt>Groups it owns</dt><dd>${n(X.groups_in_lifeboat)} of ${n(X.groups_owned)} in the Lifeboat</dd>
+    <dt>Seal (SHA-256)</dt><dd><code class="small">${esc(X.evidence_sha256)}</code></dd></dl>`
+    + (Array.isArray(E.groups_owned) && E.groups_owned.length ? `<div class="tw"><table><thead><tr><th>Group</th><th>Members</th><th>Lifeboat group</th><th>Lifeboat members</th></tr></thead><tbody>${
+      E.groups_owned.map(g => `<tr><td>${link(g.agol_url, g.title || g.agol_id)}</td><td>${esc(g.members)}</td><td>${link(g.lifeboat_url, g.lifeboat_title || g.lifeboat_id || "")}</td><td>${esc(g.lifeboat_members ?? "")}</td></tr>`).join("")}</tbody></table></div>` : "");
+}
+async function backupEvidence(id) {
+  const box = $("#bk-evidence"); if (!box) return;
+  const res = await fetch(`/api/v1/evidence/item/${encodeURIComponent(id)}`, { credentials: "same-origin" }).catch(() => null);
+  if (!res || !res.ok) { box.innerHTML = '<p class="muted">No evidence recorded yet: this item was checked before the audit trail (check version 11); its next check records it.</p>'; return; }
+  const X = await res.json(), E = X.evidence || {};
+  const link = (u, t) => u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t || u)}</a>` : '<span class="muted">none</span>';
+  const pair = v => Array.isArray(v) ? `${esc(v[0] ?? "")} / ${esc(v[1] ?? "")}` : esc(v ?? "");
+  const tbl = (cols, rows) => rows && rows.length ? `<div class="tw"><table><thead><tr>${cols.map(c => `<th>${c[0]}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${cols.map(c => `<td>${c[1](r)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : '<p class="muted">none</p>';
+  const A = E.agol || {}, L = E.lifeboat || {}, O = E.owner || {};
+  box.innerHTML = `<dl><dt>Verified</dt><dd>${esc(E.checked_at || X.checked_at)} (check version ${esc(E.check_version)}, code ${esc(E.code)}, run ${esc(X.run_id)})</dd>
+    <dt>Read-only accounts used</dt><dd>ArcGIS Online ${esc((E.read_only_accounts || {}).agol)}, Lifeboat ${esc((E.read_only_accounts || {}).lifeboat)}</dd>
+    <dt>In ArcGIS Online</dt><dd>${link(A.url, A.id)}<br><span class="muted small">${esc(A.type)}, owner ${esc(A.owner)}, created ${esc(A.created)}, modified ${esc(A.modified)}, ${esc(A.size)} bytes, ${esc(A.access)}</span></dd>
+    <dt>In the Lifeboat</dt><dd>${L.id ? `${link(L.url, L.id)}<br><span class="muted small">${esc(L.type)}, owner ${esc(L.owner)}, copy made ${esc(L.created)}, ${esc(L.size)} bytes, ${esc(L.access)}</span>` : '<b class="bk-bad">not found</b>'}</dd>
+    ${O.agol ? `<dt>Owner</dt><dd>${esc(O.agol)} in ArcGIS Online; ${esc(O.lifeboat)} in the Lifeboat (${O.lifeboat_account_exists ? `account exists: ${link(O.lifeboat_profile_url, "profile")}` : "no account"})${O.substituted ? ", substituted" : ""}</dd>` : ""}
+    <dt>Not modified since the copy</dt><dd>modified ${esc((E.unchanged || {}).agol_modified)}, copy made ${esc((E.unchanged || {}).copy_created)}</dd>
+    <dt>Seal (SHA-256)</dt><dd><code class="small">${esc(X.evidence_sha256)}</code></dd></dl>
+    <h4>Layers and tables (ArcGIS Online / Lifeboat)</h4>${tbl([["Layer", r => esc(r.name)], ["Geometry", r => pair(r.geometry)], ["Fields", r => pair(r.fields)], ["Features", r => pair(r.features)],
+      ["Attachments", r => r.attachments ? pair(r.attachments) : ""], ["First features match", r => r.first_features_match === undefined ? "" : r.first_features_match ? "yes" : "<b>no</b>"]], E.layers)}
+    ${E.files ? `<h4>File</h4><p>${esc(E.files.agol_bytes)} bytes in ArcGIS Online, ${esc(E.files.lifeboat_bytes)} bytes in the Lifeboat</p>` : ""}
+    <h4>Groups it is shared with</h4>${tbl([["ArcGIS Online", r => link(r.agol_url, r.title || r.agol_id)], ["Members", r => esc(r.members)], ["Lifeboat group", r => link(r.lifeboat_url, r.lifeboat_title || r.lifeboat_id)],
+      ["Lifeboat members", r => esc(r.lifeboat_members)], ["Copy shared with it", r => r.copy_shared_with_it ? "yes" : "<b>no</b>"]], E.groups)}
+    <h4>Dependencies</h4>${tbl([["Item", r => link(r.agol_url, r.id)], ["This organization's", r => r.this_organization ? "yes" : "no (Esri)"], ["In the Lifeboat", r => r.in_lifeboat ? link(r.lifeboat_url, "yes") : r.this_organization ? "<b>no</b>" : "not needed"]], E.dependencies)}
+    <p><a href="#" id="bk-ev-json">Download this evidence (JSON)</a></p>`;
+  $("#bk-ev-json").onclick = e => { e.preventDefault(); const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(X, null, 2)], { type: "application/json" })); a.download = `evidence_${id}.json`; a.click(); };
 }
 function backupDetail(id) {
   const r = BK.data.items.find(x => x.item_id === id); if (!r) return;
@@ -852,7 +1023,9 @@ function backupDetail(id) {
     <dt>Checked</dt><dd>${esc(r.checked_at.slice(0, 16))}</dd></dl>
     <h4>Backup tests</h4><div class="tw"><table><tbody>${tests}</tbody></table></div>
     ${det ? `<h4>What differs</h4><dl>${det}</dl>` : ""}
-    ${groups ? `<h4>Groups it is shared with</h4>${groups}` : ""}`;
+    ${groups ? `<h4>Groups it is shared with</h4>${groups}` : ""}
+    <h4>Evidence (the audit trail)</h4><div id="bk-evidence"><p class="muted">Loading…</p></div>`;
+  backupEvidence(id);
   box.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -924,6 +1097,7 @@ async function removedView() {
         ...(s.kind === "items" ? [{ h: "Owner", w: 1, f: a => who(a.owner, "", false) }, { h: "Type", k: "item_type" }] : []),
         { h: "Lifeboat", k: "lifeboat_state" }, { h: "Action", f: a => pill(a.action) }, { h: "Why", k: "message", w: 1 }, { h: "Result", k: "result" },
         { h: "Feature", n: 1, f: a => gb(a.feature_gb) }, { h: "File", n: 1, f: a => gb(a.file_gb) }], rows);
+      $("#rd-evidence").href = `/api/v1/evidence/set/${encodeURIComponent(s.set_id)}?format=csv`;
       $("#rd-csv").onclick = () => rowsCsv(`deletion-ledger_${s.set_id}_${$("#rd-run").value}.csv`, rows.map(a => ({ ...a, reason_code: s.reason_code, reason: s.reason_text })));
     };
     $("#rd-run").onchange = draw; draw();
@@ -954,7 +1128,7 @@ function removedList() {
     { k: "held", label: "Lifeboat owner", show: () => "substituted" },
   ], "removed_by");
 }
-const REDRAW = { removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), backup: () => backupView(), students: () => studentsView() };
+const REDRAW = { removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   if (h.startsWith("chg:") && D.edition === "full") {
@@ -1382,7 +1556,9 @@ function serverList(id, kind, cols, filters, sort, opts = {}) {
     box.hidden = false;
     box.innerHTML = `<b>${n(rows.length)} selected</b>${rows.length ? sel.summary(rows) : ' <span class="muted">Tick accounts below, or select every one that matches the filters.</span>'}
       <div><button type="button" data-a="all">Select all ${n(L.total || 0)} that match</button><button type="button" data-a="clear"${rows.length ? "" : " disabled"}>Clear selection</button>`
-      + `<button type="button" data-a="csv"${rows.length ? "" : " disabled"}>Download CSV of selected</button></div>`;
+      + `<button type="button" data-a="csv"${rows.length ? "" : " disabled"}>Download CSV of selected</button>`
+      + (sel.add ? `<button type="button" data-a="batch"${rows.length ? "" : " disabled"}>Add selected to the delete batch</button> <a href="#batch">Delete batch (${n(batchCount())})</a>` : "") + `</div>`;
+    if (sel.add) box.querySelector('[data-a="batch"]').onclick = () => { sel.add(rows); L.chosen.clear(); selSync(); ticks(); };
     box.querySelector('[data-a="clear"]').onclick = () => { L.chosen.clear(); selSync(); ticks(); };
     box.querySelector('[data-a="csv"]').onclick = () => rowsCsv(`agol-${kind}-selected_${new Date().toISOString().slice(0, 10)}.csv`, [...L.chosen.values()]);
     box.querySelector('[data-a="all"]').onclick = async () => {
@@ -1527,7 +1703,11 @@ function accountList() {
     { k: "projected", label: "Projected" }, { k: "signin", label: "Last sign-in", show: v => /^\d{4}$/.test(v) ? `in ${v}` : v },
     { k: "role", label: "Role" }, { k: "login", label: "Login" }, { k: "owns", label: "Owns content" },
     { k: "lifeboat", label: "Lifeboat backup" },
-  ], "feature_gb", { select: { key: "key", summary: rows => {
+  ], "feature_gb", { select: { key: "key", add: rows => batchAdd("accounts", rows,
+      r => r.classification === "current" ? "current" : r.protected ? "protected" : "",
+      r => ({ key: r.key, user: r.user, classification: r.classification, last_login: r.last_login, items: r.items, lb_items: r.lb_items,
+              lb_backed: r.lb_backed, feature_gb: r.feature_gb, file_gb: r.file_gb, groups_owned: r.groups_owned, protected: r.protected || "", from_page: "Accounts" })),
+    summary: rows => {
     const sum = k => rows.reduce((a, r) => a + (+r[k] || 0), 0);
     const ready = rows.filter(r => r.lb_items > 0 && r.lb_backed === r.lb_items).length, empty = rows.filter(r => !r.lb_items).length;
     return `<div class="tiles">${[["Accounts", n(rows.length), `${n(ready)} with every item backed up, ${n(empty)} with no items`],
@@ -1557,7 +1737,19 @@ function itemList() {
     { k: "item_type", label: "Type" }, { k: "owner_status", label: "Owner status", show: v => SHOWN[v] || v },
     { k: "viewed", label: "Last viewed" }, { k: "share", label: "Sharing" }, { k: "tier", label: "Removal group" },
     { k: "lifeboat", label: "Lifeboat", show: v => LB_LABEL[v] || v },
-  ], "feature_gb");
+  ], "feature_gb", { select: { key: "item_id",
+    // the delete batch (Dan, 7 December 2026): items with a confirmed Lifeboat backup whose owner is not current
+    add: rows => batchAdd("items", rows,
+      r => r.lifeboat !== "confirmed" ? `Lifeboat: ${LB_LABEL[r.lifeboat] || r.lifeboat || "not checked"}` : r.owner_status === "current" ? "owner current" : "",
+      r => ({ item_id: r.item_id, title: r.title, item_type: r.item_type, owner: r.owner, owner_status: r.owner_status,
+              backup_year: String(r.created || "").slice(0, 4), feature_gb: r.feature_gb, file_gb: r.file_gb, share: r.share, standing: "",
+              lifeboat_backup: r.lifeboat, lifeboat_checked: r.lifeboat_checked, from_page: "Content" })),
+    summary: rows => {
+      const sum = k => rows.reduce((a, x) => a + (+x[k] || 0), 0), ok = rows.filter(x => x.lifeboat === "confirmed").length;
+      return `<div class="tiles">${[["Items", n(rows.length), `${n(ok)} backed up`], ["Feature storage", gb(sum("feature_gb")), ""], ["File storage", gb(sum("file_gb")), ""],
+        ["Owners", n(new Set(rows.map(x => x.owner)).size), ""]]
+        .map(([l, v, nn]) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("")}</div>`;
+    } } });
 }
 function content() {
   const ty = D.item_types.slice().sort((a, b) => b.feature_gb - a.feature_gb).slice(0, 12);
@@ -1622,6 +1814,7 @@ async function renderAccount(key) {
   $("#av-others-block").hidden = !others.length;
   table("#av-others", [{ h: "Account", f: ([k, o]) => who(o.user), w: 1 }, { h: "Last sign-in", f: ([k, o]) => o.last_login || '<span class="muted">never</span>' }, { h: "Login", f: ([k, o]) => o.login === "arcgis" ? "ArcGIS login" : "NetID" },
     { h: "Items", n: 1, f: ([k, o]) => n(o.items) }, { h: "Feature", n: 1, f: ([k, o]) => gb(o.feature_gb) }, { h: "Projected status", f: ([k, o]) => pill(o.projected) }], others);
+  accountEvidence(a.user);
   const G = A && A.entra_groups;
   $("#av-groups-block").hidden = !G;
   if (G) {

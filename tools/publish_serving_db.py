@@ -34,7 +34,10 @@ TABLES = ["SNAP_MemberStatus", "SNAP_UnitUsage", "SNAP_RemovalSummary", "RUNS",
           # the Lifeboat check's results, for the backup review page (pipeline_daily.lifeboat_results)
           "LIFEBOAT_Check", "AGOL_Group", "LIFEBOAT_Runs", "LIFEBOAT_RestoredYears",
           # the deletion ledger: why each set was removed, and what happened to each item (7 December 2026)
-          "DELETE_Set", "DELETE_Action"]
+          "DELETE_Set", "DELETE_Action",
+          # the audit trail (kubernetes-config#236): the evidence frozen with each run of a set, and the account and
+          # group verifications (LIFEBOAT_Check's own evidence is published apart, newest per item: LIFEBOAT_Evidence)
+          "DELETE_Evidence", "LIFEBOAT_AccountCheck", "LIFEBOAT_GroupCheck"]
 NEWEST = ["OrganizationMembers_", "OrganizationItems_"]
 # How long a removed item or account stays in the Lifeboat before it may be removed from there too (Dan, 7 December
 # 2026: "180 days"). The site only lists what has reached it; nothing is removed from the Lifeboat by this project
@@ -134,7 +137,16 @@ def main():
         con.execute(f"ATTACH '{db.db_path()}' AS job (READ_ONLY)")
         con.execute(f"ATTACH '{tmp}' AS serve")
         for name in names:
-            con.execute(f"CREATE TABLE serve.{db.q(name)} AS SELECT * FROM job.{db.q(name)}")
+            heavy = name == "LIFEBOAT_Check" and con.execute(
+                "SELECT COUNT(*) FROM duckdb_columns() WHERE database_name = 'job' AND table_name = 'LIFEBOAT_Check' AND column_name = 'evidence'").fetchone()[0]
+            # every check's evidence would make the site's copy large: only the newest per item goes, below
+            con.execute(f"CREATE TABLE serve.{db.q(name)} AS SELECT * {'EXCLUDE (evidence)' if heavy else ''} FROM job.{db.q(name)}")
+            if heavy:
+                con.execute("""CREATE TABLE serve.LIFEBOAT_Evidence AS
+                    SELECT item_id, run_id, checked_at, agol_url, lifeboat_url, passed, evidence, evidence_sha256 FROM job.LIFEBOAT_Check
+                    WHERE evidence IS NOT NULL {years} QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1"""
+                    # only the restored years: the others can never be offered for deletion
+                    .format(years="AND backup_year IN (SELECT DISTINCT year FROM job.LIFEBOAT_RestoredYears)" if "LIFEBOAT_RestoredYears" in names else ""))
         if "LIFEBOAT_Check" in names:   # each item's latest Lifeboat check, for the flag beside every item (7 Dec 2026)
             lb_cols = {c_ for (c_,) in con.execute("SELECT column_name FROM duckdb_columns() WHERE database_name = 'job' AND table_name = 'LIFEBOAT_Check'").fetchall()}
             # held under another account in the Lifeboat, as its owner has none there (check version 10, 7 Dec 2026)

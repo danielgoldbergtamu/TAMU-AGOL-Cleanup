@@ -33,6 +33,14 @@ Results go to their own database (default data/lifeboat-check.duckdb, never comm
   LIFEBOAT_Check     one row per item per check, written as each item is checked (a stopped run loses nothing);
                      the newest counts
   LIFEBOAT_Runs      one row per run, with the time each step took
+  LIFEBOAT_GroupCheck   each ArcGIS Online group read in a run, with its Lifeboat counterpart (id, address, owner,
+                     members) and the members missing there
+  LIFEBOAT_AccountCheck with --owners: each owner's account, its Lifeboat account and profile address, its items in
+                     these years and how many are confirmed, and the groups it owns and their Lifeboat counterparts
+Every check, group check and account check keeps its evidence (check version 11, kubernetes-config#236: Dan asked for
+"an audit trail of how we determined that something was backed up"): the values compared on both sides, both
+addresses, the Lifeboat ids of groups and dependencies, the code version and the two read-only accounts used, as JSON
+with its SHA-256, so a stored copy can be shown to be unaltered.
 An item is checked again only when its ArcGIS Online or Lifeboat modified time, or CHECK_VERSION, changed; otherwise
 its last result stands. --recheck checks every item again.
 
@@ -48,6 +56,7 @@ Usage (ArcGIS Pro clone Python):
 import argparse
 import collections
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -61,7 +70,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
-CHECK_VERSION = 10   # 10: owner substituted (7 Dec 2026; only items that failed the owner test are checked again); 9: group members a note, group owner required; 8: the Lifeboat list read past 10,000 items (7 Dec 2026). Raise when a test changes, so every item is checked again
+CHECK_VERSION = 11   # 11: full evidence on every check, passed or not (7 Dec 2026, kubernetes-config#236); 10: owner substituted (7 Dec 2026; only items that failed the owner test are checked again); 9: group members a note, group owner required; 8: the Lifeboat list read past 10,000 items (7 Dec 2026). Raise when a test changes, so every item is checked again
 TESTS = ["found", "type", "owner", "sharing", "groups", "structure", "counts", "files", "dependencies", "usable", "unchanged"]
 FILE_TYPES = {"PDF", "Shapefile", "File Geodatabase", "CSV", "Microsoft Excel", "Microsoft Word", "Microsoft Powerpoint",
               "Image", "KML", "GeoJson", "Service Definition", "Mobile Map Package", "Map Package", "Layer Package",
@@ -133,6 +142,25 @@ def search_all(gis, query, start=0, end=None, as_dict=False):
     if len(found) < total:
         raise RuntimeError(f"search returned {len(found)} of {total} items ({q_}); nothing was checked")
     return found
+
+
+def code_version():
+    """The code that ran: the image's git sha (AGOL_CODE_VERSION, set when the image is built), else this checkout's."""
+    v = os.environ.get("AGOL_CODE_VERSION", "")
+    if not v:
+        try:
+            import subprocess
+            v = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=os.path.dirname(os.path.abspath(__file__)),
+                               capture_output=True, text=True, timeout=10).stdout.strip()
+        except Exception:
+            v = ""
+    return v or "unknown"
+
+
+def sealed(evidence):
+    """(evidence as JSON, its SHA-256): the text stored, and the hash that shows it unaltered."""
+    text = json.dumps(evidence, sort_keys=True, default=str)
+    return text, hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def ms_date(ms):
@@ -430,22 +458,85 @@ def main(argv=None):
         con.execute("ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS group_ids VARCHAR")   # the review page ("groups" is a test)
         con.execute("ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS lifeboat_owner VARCHAR")      # version 10: who holds
         con.execute("ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS owner_substituted BOOLEAN")   # the copy, if not its owner
+        for c_ in ("agol_url", "lifeboat_url", "evidence", "evidence_sha256"):   # version 11: the audit trail (#236)
+            con.execute(f"ALTER TABLE LIFEBOAT_Check ADD COLUMN IF NOT EXISTS {c_} VARCHAR")
+    # the audit trail (kubernetes-config#236): what each check compared, on both sides, with both addresses
+    agol_base, lb_base = agol.url.rstrip("/"), lb_gis.url.rstrip("/")
+    item_url = lambda base, i: f"{base}/home/item.html?id={i}"
+    group_url = lambda base, i: f"{base}/home/group.html?id={i}"
+    user_url = lambda base, u: f"{base}/home/user.html?user={u}"
+    accounts = {"agol": T("sign-in", lambda: agol.users.me.username), "lifeboat": T("sign-in", lambda: lb_gis.users.me.username)}
+    code = code_version()
+
+    def lb_group_id(gid):
+        ag = a_groups.get(gid)
+        return gid if lb_group(gid) is not None else (lb_by_key.get((ag["title"].lower(), ag["owner"].lower())) if ag else None)
+
+    def group_evidence(gid, copy_groups=None):
+        ag = a_groups.get(gid) or {}
+        lid = lb_group_id(gid)
+        lg, lo = (lb_group(lid) if lid else None), lb_group_obj.get(lid)
+        members = ag.get("members") if isinstance(ag.get("members"), list) else None
+        return {"agol_id": gid, "agol_url": group_url(agol_base, gid), "title": ag.get("title"), "owner": ag.get("owner"),
+                "access": ag.get("access"), "members": len(members) if members is not None else None,
+                "lifeboat_id": lid, "lifeboat_url": group_url(lb_base, lid) if lid else None,
+                "lifeboat_title": lo.title if lo else None, "lifeboat_owner": lo.owner if lo else None,
+                "lifeboat_members": len(lg) if isinstance(lg, list) else None,
+                "members_not_in_lifeboat_group": sorted(set(members) - set(lg)) if members is not None and isinstance(lg, list) else None,
+                **({"copy_shared_with_it": bool(lid and lid in copy_groups)} if copy_groups is not None else {})}
+
+    def evidence(a, af, lb, lf, tests, detail, warns):
+        e = {"checked_at": datetime.datetime.now().isoformat(timespec="seconds"), "check_version": CHECK_VERSION, "code": code,
+             "read_only_accounts": accounts, "tests": tests, "failures": detail, "warnings": warns,
+             "agol": {"id": a.id, "url": item_url(agol_base, a.id), "title": a.title, "type": a.type, "owner": a.owner,
+                      "created": str(ms_date(a.created)), "modified": str(ms_date(a.modified)), "size": af.get("size"),
+                      "access": af.get("access")}}
+        if lb:
+            e["lifeboat"] = {"id": lb["id"], "url": item_url(lb_base, lb["id"]), "title": lb.get("title"), "type": lb.get("type"),
+                             "owner": lb.get("owner"), "created": str(ms_date(lb.get("created"))), "modified": str(ms_date(lb.get("modified"))),
+                             "size": (lf or {}).get("size"), "access": (lf or {}).get("access")}
+            e["owner"] = {"agol": a.owner, "lifeboat": lb.get("owner"), "lifeboat_account_exists": lb_user(lb["owner"]),
+                          "agol_owner_has_lifeboat_account": lb_user(a.owner), "lifeboat_profile_url": user_url(lb_base, lb["owner"]),
+                          "substituted": "owner_substituted" in detail}
+        e["groups"] = [group_evidence(gid, (lf or {}).get("groups", [])) for gid in af.get("groups", [])]
+        al, ll = af.get("layers"), (lf or {}).get("layers")
+        if isinstance(al, list):
+            e["layers"] = []
+            for i, (k, ax) in enumerate(al):
+                lx = ll[i][1] if isinstance(ll, list) and i < len(ll) else {}
+                e["layers"].append({"kind": k, "name": ax.get("name"), "geometry": [ax.get("geometry"), lx.get("geometry")],
+                                    "spatial_reference": [ax.get("sr"), lx.get("sr")],
+                                    "fields": [len(ax.get("fields", [])), len(lx.get("fields", [])) if lx else None],
+                                    "features": [ax.get("features"), lx.get("features")],
+                                    **({"attachments": [ax.get("attachments"), lx.get("attachments")]} if "attachments" in ax else {}),
+                                    **({"first_features_match": same_sample(ax.get("sample"), lx.get("sample"))} if "sample" in ax else {})})
+        if a.type in FILE_TYPES:
+            e["files"] = {"agol_bytes": af.get("size"), "lifeboat_bytes": (lf or {}).get("size")}
+        e["dependencies"] = [{"id": i, "this_organization": ours["item"](i), "in_lifeboat": i in lb_items,
+                              "agol_url": item_url(agol_base, i), "lifeboat_url": item_url(lb_base, i) if i in lb_items else None}
+                             for i in af.get("refs", [])]
+        e["copy_points_at_agol"] = [u for u in (lf or {}).get("agol_urls", []) if ours["url"](u)]
+        e["unchanged"] = {"agol_modified": str(ms_date(a.modified)), "copy_created": str(ms_date(lb.get("created"))) if lb else None}
+        return e
+
+    results = {}   # item id -> (owner, passed, substituted), this run's and carried forward, for the account checks
     previous = {}
     if db.exists(con, "LIFEBOAT_Check") and not args.recheck:
         for r in con.execute("SELECT * FROM LIFEBOAT_Check QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1").df().to_dict("records"):
             previous[r["item_id"]] = r
     a_groups, checked, reused, passed = {}, 0, 0, 0
     types = {**{k: "BOOLEAN" for k in TESTS + ["passed"]}, "agol_modified": "BIGINT", "lifeboat_modified": "BIGINT",
-             "check_version": "INTEGER", "backup_year": "INTEGER", "seconds": "DOUBLE", "owner_substituted": "BOOLEAN"}
+             "check_version": "INTEGER", "backup_year": "INTEGER", "seconds": "DOUBLE", "owner_substituted": "BOOLEAN",
+             **{c_: "VARCHAR" for c_ in ("agol_url", "lifeboat_url", "evidence", "evidence_sha256", "lifeboat_owner")}}
     for n, a in enumerate(agol_items, 1):
         lb = lb_items.get(a.id)
         basis = {"agol_modified": a.modified or 0, "lifeboat_modified": (lb.get("modified") or 0) if lb else 0, "check_version": CHECK_VERSION}
         p = previous.get(a.id)
-        # version 10 changed only the owner test: a version-9 check whose owner test passed stands
-        same_version = p and (p["check_version"] == CHECK_VERSION or (p["check_version"] == 9 and "owner" not in (p.get("failed_tests") or "")))
+        same_version = p and p["check_version"] == CHECK_VERSION   # 11: every item checked again, for its evidence
         if p and same_version and all(p[k] == v for k, v in basis.items() if k != "check_version"):
             reused += 1
             passed += bool(p["passed"])
+            results[a.id] = (a.owner, bool(p["passed"]), bool(p.get("owner_substituted")))
             continue
         t0 = time.perf_counter()
         af = {"access": None, "groups": []}
@@ -462,15 +553,24 @@ def main(argv=None):
             lf = lb_copy(lb) if lb else None
             tests, detail, warns = compare(af, lf, a_groups, lb_group, lb_by_key, lb_items, lb_user, ours)
         except Exception as e:
-            tests, detail, warns = {k: None for k in TESTS}, {"error": str(e)[:500]}, []
+            tests, detail, warns, lf = {k: None for k in TESTS}, {"error": str(e)[:500]}, [], None
         applicable = [v for v in tests.values() if v is not None]
         ok = bool(applicable) and all(applicable) and "error" not in detail
+        try:
+            ev = evidence(a, af, lb, lf if lb else None, tests, detail, warns)
+        except Exception as e:
+            ev = {"checked_at": datetime.datetime.now().isoformat(timespec="seconds"), "check_version": CHECK_VERSION, "code": code,
+                  "tests": tests, "failures": detail, "evidence_error": str(e)[:500]}
+        ev_text, ev_sha = sealed(ev)
+        results[a.id] = (a.owner, ok, "owner_substituted" in detail)
         row = {"run_id": run_id, "checked_at": datetime.datetime.now(), "item_id": a.id, "title": a.title, "item_type": a.type,
                "item_owner": a.owner, "created": ms_date(a.created), "modified": ms_date(a.modified), "backup_year": ms_date(a.created).year,
                "lifeboat_item_id": lb["id"] if lb else "", "lifeboat_created": ms_date(lb.get("created")) if lb else None,
                "access": af["access"], "group_ids": json.dumps(af["groups"]), **basis,
                "lifeboat_owner": lb.get("owner") if lb else None, "owner_substituted": "owner_substituted" in detail, **tests, "passed": ok, "failed_tests": ", ".join(k for k, v in tests.items() if v is False),
-               "warnings": "; ".join(warns), "detail": json.dumps(detail, default=str), "seconds": round(time.perf_counter() - t0, 2)}
+               "warnings": "; ".join(warns), "detail": json.dumps(detail, default=str), "seconds": round(time.perf_counter() - t0, 2),
+               "agol_url": item_url(agol_base, a.id), "lifeboat_url": item_url(lb_base, lb["id"]) if lb else None,
+               "evidence": ev_text, "evidence_sha256": ev_sha}
         frame = pd.DataFrame([row])
         for k in TESTS + ["passed"]:
             frame[k] = frame[k].astype("object")
@@ -480,7 +580,57 @@ def main(argv=None):
         if n % 10 == 0:
             print(f"  {n} of {len(agol_items)} ({checked} checked, {reused} unchanged)")
 
+    # each owner's account (with --owners): its Lifeboat account, its items here, and the groups it owns
+    account_rows = []
+    for o in owners:
+        try:
+            owned = T("groups owned", agol.groups.search, query=f'owner:"{o}"', max_groups=1000)
+        except Exception as e:
+            owned = err(e)
+        for g in owned if isinstance(owned, list) else []:
+            if g.id not in a_groups:
+                try:
+                    a_groups[g.id] = {"title": g.title, "owner": g.owner, "access": g.access, "members": T("group members", members_of, g)}
+                except Exception:
+                    a_groups[g.id] = {"title": g.title, "owner": g.owner, "access": g.access, "members": None}
+        mine = [(i, r) for i, r in results.items() if (r[0] or "").lower() == o.lower()]
+        groups = [group_evidence(g.id) for g in owned] if isinstance(owned, list) else []
+        exists = lb_user(o)
+        ev = {"verified_at": datetime.datetime.now().isoformat(timespec="seconds"), "check_version": CHECK_VERSION, "code": code,
+              "read_only_accounts": accounts, "account": o, "agol_profile_url": user_url(agol_base, o),
+              "lifeboat_account_exists": exists, "lifeboat_profile_url": user_url(lb_base, o) if exists else None,
+              "years": [args.from_year, args.to_year],
+              "items": [{"id": i, "passed": r[1], "owner_substituted": r[2], "agol_url": item_url(agol_base, i)} for i, r in mine],
+              "groups_owned": groups if isinstance(owned, list) else owned}
+        items_ok = sum(1 for _, r in mine if r[1])
+        groups_ok = sum(1 for g in groups if g["lifeboat_id"])
+        complete = isinstance(owned, list) and items_ok == len(mine) and groups_ok == len(groups) and (exists or not groups)
+        text, sha = sealed(ev)
+        account_rows.append({"run_id": run_id, "verified_at": datetime.datetime.now(), "account": o, "agol_profile_url": user_url(agol_base, o),
+                             "lifeboat_account_exists": exists, "lifeboat_profile_url": user_url(lb_base, o) if exists else None,
+                             "items": len(mine), "items_confirmed": items_ok, "items_substituted": sum(1 for _, r in mine if r[2]),
+                             "groups_owned": len(groups), "groups_in_lifeboat": groups_ok, "complete": complete,
+                             "evidence": text, "evidence_sha256": sha})
+    if account_rows:
+        db.write(con, "LIFEBOAT_AccountCheck", pd.DataFrame(account_rows), mode="append",
+                 types={"lifeboat_profile_url": "VARCHAR", "lifeboat_account_exists": "BOOLEAN", "complete": "BOOLEAN", "items": "INTEGER",
+                        "items_confirmed": "INTEGER", "items_substituted": "INTEGER", "groups_owned": "INTEGER", "groups_in_lifeboat": "INTEGER"})
+
     if a_groups:
+        group_rows = []
+        for gid in a_groups:
+            ge = group_evidence(gid)
+            ev = {"verified_at": datetime.datetime.now().isoformat(timespec="seconds"), "check_version": CHECK_VERSION, "code": code,
+                  "read_only_accounts": accounts, **ge}
+            text, sha = sealed(ev)
+            group_rows.append({"run_id": run_id, "verified_at": datetime.datetime.now(), "group_id": gid, "title": ge["title"], "owner": ge["owner"],
+                               "members": ge["members"], "lifeboat_group_id": ge["lifeboat_id"], "lifeboat_url": ge["lifeboat_url"],
+                               "lifeboat_owner": ge["lifeboat_owner"], "lifeboat_members": ge["lifeboat_members"],
+                               "members_missing": len(ge["members_not_in_lifeboat_group"]) if ge["members_not_in_lifeboat_group"] is not None else None,
+                               "in_lifeboat": ge["lifeboat_id"] is not None, "evidence": text, "evidence_sha256": sha})
+        db.write(con, "LIFEBOAT_GroupCheck", pd.DataFrame(group_rows), mode="append",
+                 types={"members": "INTEGER", "lifeboat_members": "INTEGER", "members_missing": "INTEGER", "title": "VARCHAR", "owner": "VARCHAR",
+                        "lifeboat_group_id": "VARCHAR", "lifeboat_url": "VARCHAR", "lifeboat_owner": "VARCHAR", "in_lifeboat": "BOOLEAN"})
         db.write(con, "AGOL_Group", pd.DataFrame([{"run_id": run_id, "read_at": now, "group_id": gid, "found": g is not None,
                                                    "title": (g or {}).get("title"), "owner": (g or {}).get("owner"), "access": (g or {}).get("access"),
                                                    "members": json.dumps((g or {}).get("members"))} for gid, g in a_groups.items()]), mode="append")

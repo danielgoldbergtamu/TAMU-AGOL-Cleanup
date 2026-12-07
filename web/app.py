@@ -307,6 +307,32 @@ def list_data(request: Request, kind: str, format: str = "json", sort: str = "fe
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/v1/evidence/{kind}/{key}")
+def evidence_data(request: Request, kind: str, key: str, format: str = "json"):
+    """The audit trail of one item, account or group, or of a deletion set (kubernetes-config#236); format=csv for a
+    set: every frozen piece of evidence, with its hash, as a file. Read-only."""
+    require_user(request)
+    if kind not in ("item", "account", "group", "set"):
+        raise HTTPException(status_code=404)
+    cur = serving_db()
+    try:
+        data = queries.evidence(cur, True, kind, key)
+    finally:
+        cur.close()
+    if data is None:
+        raise HTTPException(status_code=404)
+    if kind == "set" and format == "csv":
+        import csv
+        import io
+        out = io.StringIO()
+        w = csv.DictWriter(out, fieldnames=list(data["rows"][0].keys()))
+        w.writeheader()
+        w.writerows(data["rows"])
+        return Response("﻿" + out.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="evidence_{key}.csv"', "Cache-Control": "no-store"})
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/v1/{view}")
 def view_data(request: Request, view: str, edition: str = "full"):
     """One view's data from the database. A plain def: FastAPI runs it in a worker thread, as DuckDB blocks."""

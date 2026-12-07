@@ -7,6 +7,7 @@ view in the built pages for reading them offline; a view moved here is checked a
 
 Only duckdb is needed, so the website does not load pandas for these.
 """
+import datetime
 import json
 import re
 
@@ -759,6 +760,33 @@ def removals_done(con, named):
         s_["runs"] = sorted(runs.values(), key=lambda v: v["at"], reverse=True)
     return {"edition": "full", "sets": sets, "actions": by_set,
             **lookups(con, [a["owner"] for a in acts] + [a["target_id"] for a in acts])}
+
+
+def evidence(con, named, kind, key):
+    """The audit trail (full edition only; kubernetes-config#236): the evidence of the newest Lifeboat check of an item,
+    the newest verification of an account or a group, or every piece of evidence frozen with a deletion set's runs.
+    Each with the SHA-256 it was sealed with when it was recorded."""
+    if not named:
+        return None
+    key = (key or "").strip()
+    one = lambda sql, p: (lambda r_: r_[0] if r_ else None)(rows(con, sql, p))
+    if kind == "item" and has(con, "LIFEBOAT_Evidence"):
+        found = one("SELECT * FROM LIFEBOAT_Evidence WHERE item_id = ?", [key])
+    elif kind == "account" and has(con, "LIFEBOAT_AccountCheck"):
+        found = one("SELECT * FROM LIFEBOAT_AccountCheck WHERE lower(account) = ? ORDER BY verified_at DESC LIMIT 1", [key.lower()])
+    elif kind == "group" and has(con, "LIFEBOAT_GroupCheck"):
+        found = one("SELECT * FROM LIFEBOAT_GroupCheck WHERE group_id = ? ORDER BY verified_at DESC LIMIT 1", [key.lower()])
+    elif kind == "set" and has(con, "DELETE_Evidence"):
+        found = rows(con, "SELECT * FROM DELETE_Evidence WHERE set_id = ? ORDER BY run_id, target_kind, target_id", [key]) or None
+        return None if found is None else {"edition": "full", "set_id": key, "rows": [{k: (str(v) if v is not None and k in ("frozen_at", "checked_at") else v)
+                                                                                        for k, v in x.items()} for x in found]}
+    else:
+        return None
+    if not found:
+        return None
+    out = {k: (str(v) if isinstance(v, (datetime.date, datetime.datetime)) else v) for k, v in found.items() if k != "evidence"}
+    out["evidence"] = json.loads(found["evidence"]) if found.get("evidence") else None
+    return {"edition": "full", "kind": kind, **out}
 
 
 VIEWS = {"removals_done": removals_done, "students": students, "base": base, "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
