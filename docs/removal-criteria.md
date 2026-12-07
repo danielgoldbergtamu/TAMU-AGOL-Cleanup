@@ -66,3 +66,6 @@ And, around the check:
 
 **The one exception**: an account with no items and no groups has nothing to back up and can be removed without
 the Lifeboat check, after a fresh snapshot (section 1 still applies).
+
+The same rules as a diagram, for discussing with the team: [removal-workflow.svg](removal-workflow.svg) (also the site's
+"How removal works" page; drawn by `tools/removal_diagram.py`, so change it there with this file).
