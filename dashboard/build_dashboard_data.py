@@ -10,6 +10,16 @@ table, a group inventory folder, and optionally a delete-status dry run's change
   SNAP_UnitUsage               one row per status/unit/sub-unit per run (database, counts only)
   STATUS_CHANGES (view)        every member whose classification, unit or projected delete status changed
                                between two consecutive snapshots, with both dates
+  STUDENT_CHANGES (view)       every member who was a student in the directory on one capture day and whose
+                               directory classification, Entra status or cleanup classification differs on the
+                               next (Dan, 7 December 2026: who went from current student to another status at
+                               graduation); a capture day is the date of the run, so each daily run counts
+  <out>/students_<day>.csv     every member the directory lists as a student, with department, major and college
+  <out>/student_changes.csv    STUDENT_CHANGES, whole                                  (both name people)
+
+Directory and Entra fields are kept on each snapshot row as separate columns (dir_classification, dir_major,
+dir_college, dir_department, dir_degree_awarded, entra_status, entra_department ...), as the GIS Day submitter
+lookup gives them (Dan, 7 December 2026), so a student's department and major on any day can be read back.
 
 Snapshots are append-only (Dan, 2 October 2026: nothing from an earlier run is deleted). A date that already
 has a snapshot is not written again unless --again is given, so a repeated build cannot double-count.
@@ -54,6 +64,55 @@ COLLEGE_UNIT = {
     "Qatar Campus": "Texas A&M Qatar"}
 norm = lambda v: re.sub(r'(@[^@\s]+?)_[a-z0-9]+$', r'\1', (v or '').strip().lower())
 
+# The directory's fields kept on every snapshot row: snapshot column -> AGOL_MQS_Status column(s), first non-empty wins
+DIRECTORY_FIELDS = {
+    "dir_found": ["MQS_Status"],
+    "dir_affiliation": ["eduPersonPrimaryAffiliation", "tamuEduPersonAffiliation", "eduPersonAffiliation"],
+    "dir_classification": ["tamuEduPersonClassification"],
+    "dir_classification_name": ["tamuEduPersonClassificationName"],
+    "dir_major": ["tamuEduPersonPrimaryMajor"],
+    "dir_major_name": ["tamuEduPersonPrimaryMajorName"],
+    "dir_majors": ["tamuEduPersonMajor"],
+    "dir_college": ["enrolledPrimaryMajor1CollegeName", "enrolledPrimaryMajor1College"],
+    "dir_department": ["tamuEduPersonDepartmentName", "department"],
+    "dir_title": ["title"],
+    "dir_status": ["tamuStatus"],
+    "dir_degree_awarded": ["tamuDegreeAwarded"],
+}
+ENTRA_FIELDS = ["entra_status", "entra_department"]
+STUDENT_COLUMNS = list(DIRECTORY_FIELDS) + ENTRA_FIELDS
+
+STUDENT_CHANGES_VIEW = """
+CREATE OR REPLACE VIEW STUDENT_CHANGES AS
+WITH captured AS (   -- one snapshot per day the job ran (the run's own date), the last of that day
+    SELECT s.*, CAST(strptime(left(s.run_id, 8), '%Y%m%d') AS DATE) AS captured_on FROM SNAP_MemberStatus s
+    WHERE s.dir_found IS NOT NULL),
+latest AS (
+    SELECT c.* FROM captured c
+    WHERE c.run_id = (SELECT MAX(x.run_id) FROM captured x WHERE x.captured_on = c.captured_on)),
+ordered AS (
+    SELECT l.*,
+           LAG(captured_on)        OVER w AS prev_captured_on,
+           LAG(dir_classification) OVER w AS prev_dir_classification,
+           LAG(dir_affiliation)    OVER w AS prev_dir_affiliation,
+           LAG(dir_major)          OVER w AS prev_dir_major,
+           LAG(dir_college)        OVER w AS prev_dir_college,
+           LAG(dir_department)     OVER w AS prev_dir_department,
+           LAG(entra_status)       OVER w AS prev_entra_status,
+           LAG(classification)     OVER w AS prev_classification
+    FROM latest l WINDOW w AS (PARTITION BY lower(trim(username)) ORDER BY captured_on))
+SELECT username, prev_captured_on AS changed_after, captured_on AS changed_by,
+       prev_dir_classification, dir_classification, prev_dir_affiliation, dir_affiliation,
+       prev_dir_major, prev_dir_college, prev_dir_department, dir_major, dir_college, dir_department,
+       dir_degree_awarded, prev_entra_status, entra_status, entra_department,
+       prev_classification, classification, items, feature_gb, run_id
+FROM ordered
+WHERE prev_captured_on IS NOT NULL AND COALESCE(prev_dir_classification, '') <> ''
+  AND (COALESCE(prev_dir_classification, '') <> COALESCE(dir_classification, '')
+       OR COALESCE(prev_entra_status, '') <> COALESCE(entra_status, '')
+       OR COALESCE(prev_classification, '') <> COALESCE(classification, ''))
+"""
+
 STATUS_CHANGES_VIEW = """
 CREATE OR REPLACE VIEW STATUS_CHANGES AS
 WITH latest AS (   -- the latest snapshot of each date: a same-day rerun supersedes, without deleting, an earlier one
@@ -95,6 +154,13 @@ def main():
         whitelist = {r[0].strip().lower() for r in q("SELECT ID FROM Whitelisted_EntraID_Groups")}
         entra = {r[0].strip().lower(): r for r in q("SELECT Username, EntraID_Status, Groups, UserDepartment FROM AGOL_EntraID_Status")}
         mqs = {r[0].strip().lower(): r for r in q("SELECT Username, enrolledPrimaryMajor1CollegeName, tamuEduPersonPrimaryMajor, tamuEduPersonDepartmentName FROM AGOL_MQS_Status")}
+        have = {c_ for c_, _ in db.columns(con, "AGOL_MQS_Status")}
+        wanted = sorted({c_ for cs in DIRECTORY_FIELDS.values() for c_ in cs} & have)
+        directory = {}
+        for r_ in con.execute(f"SELECT Username, {', '.join(db.q(c_) for c_ in wanted)} FROM AGOL_MQS_Status").fetchall():
+            found = dict(zip(wanted, r_[1:]))
+            directory[r_[0].strip().lower()] = {k: next((str(found[c_]).strip() for c_ in cs if str(found.get(c_) or "").strip()), "")
+                                                for k, cs in DIRECTORY_FIELDS.items()}
         hist_dept = {}
         for u, d in q("SELECT Username, UserDepartment FROM HIST_EntraID_Status WHERE COALESCE(UserDepartment,'')<>'' ORDER BY last_seen DESC"):
             hist_dept.setdefault(norm(u), d.strip())
@@ -222,12 +288,21 @@ def main():
             member_rows.append({"run_id": run.run_id, "as_of": as_of, "username": username, "classification": classification(u),
                                 "status": status, "unit": unit or "Unit unknown", "sub_unit": sub, "unit_basis": how,
                                 "role": role, "login_type": login, "items": po[0], "feature_gb": round(po[1], 4),
-                                "file_gb": round(po[2], 4), "delete_status": delete_status.get(u), "projected_status": projected.get(u)})
+                                "file_gb": round(po[2], 4), "delete_status": delete_status.get(u), "projected_status": projected.get(u),
+                                **directory.get(u, {k: "" for k in DIRECTORY_FIELDS}),
+                                "entra_status": ("found" if str(entra[u][1]).strip() in ("1", "True") else "not found") if u in entra else "not looked up",
+                                "entra_department": ((entra[u][3] or "") if u in entra else "").strip()})
         members_frame = pd.DataFrame(member_rows)
         units_frame = pd.DataFrame(rows).rename(columns={"sub": "sub_unit"})
         units_frame.insert(0, "as_of", as_of)
         units_frame.insert(0, "run_id", run.run_id)
-        text_cols = {c_: "VARCHAR" for c_ in ("run_id", "username", "classification", "status", "unit", "sub_unit", "unit_basis", "role", "login_type")}
+        text_cols = {c_: "VARCHAR" for c_ in ("run_id", "username", "classification", "status", "unit", "sub_unit", "unit_basis", "role", "login_type",
+                                               *STUDENT_COLUMNS)}
+        if db.exists(con, "SNAP_MemberStatus"):   # snapshots before 7 December 2026 have no directory columns: added, empty
+            old = {c_ for c_, _ in db.columns(con, "SNAP_MemberStatus")}
+            for c_ in STUDENT_COLUMNS:
+                if c_ not in old:
+                    con.execute(f"ALTER TABLE SNAP_MemberStatus ADD COLUMN {db.q(c_)} VARCHAR")
         db.write(con, "SNAP_MemberStatus", members_frame, mode="append",
                  types={**text_cols, "as_of": "DATE", "items": "INTEGER", "feature_gb": "DOUBLE", "file_gb": "DOUBLE",
                         "delete_status": "INTEGER", "projected_status": "INTEGER"})
@@ -242,7 +317,18 @@ def main():
                      types={"run_id": "VARCHAR", "as_of": "DATE", "group": "VARCHAR", "users": "INTEGER", "items": "INTEGER",
                             "feature_gb": "DOUBLE", "file_gb": "DOUBLE"})
         con.execute(STATUS_CHANGES_VIEW)
-        run.note(as_of=as_of, members=len(members_frame), unit_rows=len(units_frame), changes_file=args.changes)
+        con.execute(STUDENT_CHANGES_VIEW)
+        day = run.run_id[:8]
+        students = members_frame[members_frame["dir_classification"] != ""]
+        students[["username", "dir_classification", "dir_classification_name", "dir_affiliation", "dir_major", "dir_major_name",
+                  "dir_majors", "dir_college", "dir_department", "dir_degree_awarded", "dir_status", "entra_status",
+                  "entra_department", "classification", "items", "feature_gb"]].to_csv(
+            os.path.join(args.out, f"students_{day}.csv"), index=False, encoding="utf-8-sig")
+        changes = con.execute("SELECT * FROM STUDENT_CHANGES ORDER BY changed_by, username").df()
+        changes.to_csv(os.path.join(args.out, "student_changes.csv"), index=False, encoding="utf-8-sig")
+        run.note(as_of=as_of, members=len(members_frame), unit_rows=len(units_frame), changes_file=args.changes,
+                 students=len(students), student_changes=len(changes))
+        print(f"students in the directory: {len(students)}; student status changes so far: {len(changes)}")
         print(f"snapshot {run.run_id}: {len(members_frame)} members and {len(units_frame)} unit rows for {as_of}")
 
 

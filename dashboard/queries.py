@@ -423,5 +423,37 @@ def backup(con, named):
             "last_run": {k: str(v) for k, v in runs_[0].items()} if runs_ else None, **lookups(con, people)}
 
 
-VIEWS = {"base": base, "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
+STUDENT_FIELDS = ["username", "dir_classification", "dir_classification_name", "dir_affiliation", "dir_major", "dir_major_name",
+                  "dir_college", "dir_department", "dir_degree_awarded", "entra_status", "entra_department", "classification",
+                  "items", "feature_gb"]
+
+
+def students(con, named):
+    """The students page (Dan, 7 December 2026: capture students every day through graduation, to know who went from
+    current student to another status; department and major as separate columns, as the GIS Day lookup has them).
+    Each capture day is a run's own date (the last run of the day), from the directory and Entra fields kept on every
+    snapshot since 7 December 2026: how many members were students that day, every change from a student's state on
+    one capture day to the next (STUDENT_CHANGES), and the students of the latest day. Full edition only."""
+    if not named or "dir_found" not in {r_[0] for r_ in con.execute("DESCRIBE SNAP_MemberStatus").fetchall()}:
+        return None
+    con.execute("""CREATE OR REPLACE TEMP VIEW stu_days AS
+        SELECT s.*, CAST(strptime(left(s.run_id, 8), '%Y%m%d') AS DATE) AS captured_on FROM SNAP_MemberStatus s
+        WHERE s.dir_found IS NOT NULL
+        QUALIFY s.run_id = MAX(s.run_id) OVER (PARTITION BY CAST(strptime(left(s.run_id, 8), '%Y%m%d') AS DATE))""")
+    days = [{"day": str(d["day"]), "members": d["members"], "students": d["students"], "found": d["found"]} for d in rows(con, """
+        SELECT captured_on AS day, COUNT(*) AS members, COUNT(*) FILTER (COALESCE(dir_classification, '') <> '') AS students,
+               COUNT(*) FILTER (dir_found = 'found') AS found
+        FROM stu_days GROUP BY captured_on ORDER BY captured_on""")]
+    latest = days[-1]["day"] if days else None
+    changes = [{k: (str(v) if k in ("changed_after", "changed_by") else v) for k, v in c.items()}
+               for c in rows(con, "SELECT * EXCLUDE (run_id) FROM STUDENT_CHANGES ORDER BY changed_by DESC, username")]
+    current = rows(con, f"SELECT {', '.join(STUDENT_FIELDS)} FROM stu_days WHERE captured_on = CAST(? AS DATE) "
+                        "AND COALESCE(dir_classification, '') <> '' ORDER BY dir_college, dir_major, username", [latest]) if latest else []
+    for x in current:
+        x["feature_gb"] = r(x["feature_gb"])
+    return {"edition": "full", "days": days, "latest": latest, "changes": changes, "students": current,
+            **lookups(con, [c["username"] for c in changes])}
+
+
+VIEWS = {"students": students, "base": base, "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
 KEYED_VIEWS = {"account": account, "group": group, "scope": scope}   # /api/v1/<view>/<key>

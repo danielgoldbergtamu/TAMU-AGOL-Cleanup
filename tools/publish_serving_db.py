@@ -23,7 +23,7 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(os.path.join(REPO, ".env"), override=False)
 import agol_db as db  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "dashboard"))
-from build_dashboard_data import STATUS_CHANGES_VIEW  # noqa: E402
+from build_dashboard_data import STATUS_CHANGES_VIEW, STUDENT_CHANGES_VIEW  # noqa: E402
 
 SERVE_NAME = "agol-serve.duckdb"
 TABLES = ["SNAP_MemberStatus", "SNAP_UnitUsage", "SNAP_RemovalSummary", "RUNS",
@@ -56,6 +56,8 @@ def main():
             con.execute(f"CREATE TABLE serve.{db.q(name)} AS SELECT * FROM job.{db.q(name)}")
         con.execute("USE serve")
         con.execute(STATUS_CHANGES_VIEW)
+        if "dir_found" in [c_[0] for c_ in con.execute("SELECT column_name FROM information_schema.columns WHERE table_catalog = 'serve' AND table_name = 'SNAP_MemberStatus'").fetchall()]:
+            con.execute(STUDENT_CHANGES_VIEW)
         con.execute("USE memory")
         con.execute("DETACH serve")
     os.replace(tmp, dest)

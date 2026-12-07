@@ -142,7 +142,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   </div>
 </header>
 <nav aria-label="Sections">
-  <a href="#overview">Overview</a><a href="#removals">Proposed removals</a><a href="#backup">Backup check</a><a href="#review">Review</a><a href="#units">Colleges and departments</a>
+  <a href="#overview">Overview</a><a href="#removals">Proposed removals</a><a href="#backup">Backup check</a><a href="#students">Students</a><a href="#review">Review</a><a href="#units">Colleges and departments</a>
   <a href="#items">Largest layers</a><a href="#users">Largest owners</a>
   <a href="#content">Content</a><a href="#accounts">Accounts</a><a href="#people">Multi-Account Holders</a><a href="#quality">Data quality</a><a href="#runs">Runs</a><a href="#changes">Changes</a>
 </nav>
@@ -230,6 +230,23 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <div class="controls"><label for="bk-q">Search <input id="bk-q" type="search" placeholder="title, owner, type, group"></label><span>Showing <b id="bk-shown"></b></span></div>
     <div class="tw tall" id="bk-list"></div></div>
   <div class="card bk-detail" id="bk-detail" hidden></div>
+</section>
+
+<section class="panel stack" id="students">
+  <div class="card"><h2>Students</h2>
+  <p class="lede">Every member the TAMU directory lists as a student, captured on each day the job runs, with the directory's
+    department, major and college and the Entra lookup's department as separate columns. <b>Changes</b> lists each student whose
+    directory classification, Entra status or cleanup classification differs from one capture day to the next, so graduates show
+    the day they stopped being current students. Entra status changes only on the days a new Entra lookup was handed over.</p>
+  <div class="tiles" id="st-tiles"></div><p class="note" id="st-about"></p></div>
+  <div class="card"><h3>Changes from one capture day to the next</h3>
+    <div class="controls"><label for="st-cq">Search <input id="st-cq" type="search" placeholder="name, major, college, department"></label>
+      <span>Showing <b id="st-cshown"></b></span><button type="button" class="pill fbtn" id="st-ccsv">Download changes (CSV)</button></div>
+    <div class="tw tall" id="st-changes"></div></div>
+  <div class="card"><h3>Students on the latest capture day</h3>
+    <div class="controls"><label for="st-q">Search <input id="st-q" type="search" placeholder="account, major, college, department"></label>
+      <span>Showing <b id="st-shown"></b></span><button type="button" class="pill fbtn" id="st-csv">Download students (CSV)</button></div>
+    <div class="tw tall" id="st-list"></div></div>
 </section>
 
 <section class="panel stack" id="review">
@@ -727,7 +744,50 @@ function backupDetail(id) {
 }
 
 /* One view at a time: each section is its own page, chosen from the section bar or a link (#review, #u3, ...). */
-const REDRAW = { overview: () => overview(), removals: () => removals(), units: () => units(), content: () => content(), backup: () => backupView() };
+/* Students through graduation (Dan, 7 December 2026): the directory and Entra fields of every student on each capture day. */
+const ST = { data: null };
+function rowsCsv(name, rows) {
+  if (!rows.length) return;
+  const keys = Object.keys(rows[0]), cell = v => { const s = v === null || v === undefined ? "" : String(v); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + [keys.join(","), ...rows.map(r => keys.map(k => cell(r[k])).join(","))].join("\r\n") + "\r\n"], { type: "text/csv" }));
+  a.download = name; a.click();
+}
+const stKey = u => (u || "").trim().toLowerCase().replace(/(@[^@\s]+?)_[a-z0-9]+$/, "$1");
+const stWas = (a, b) => (a || "") === (b || "") ? esc(b || "") : `${a ? esc(a) : '<span class="muted">none</span>'} &rarr; ${b ? `<b>${esc(b)}</b>` : '<b class="muted">none</b>'}`;
+async function studentsView() {
+  if (ST.data) return;
+  const X = adopt(await apiData("students"));
+  if (!X) { $("#st-tiles").innerHTML = ""; $("#st-about").innerHTML = viewStatus.students === 404 || !SERVED
+      ? "The students page names people, so it appears only in the full edition on the site, after the first run that keeps the directory's fields (7 December 2026 on)."
+      : "The students page could not be loaded. Try reloading the page."; return; }
+  ST.data = X;
+  const last = X.days[X.days.length - 1] || {}, first = X.days[0] || {};
+  $("#st-tiles").innerHTML = [["Students", n(last.students || 0), `on ${esc(X.latest || "no day yet")}`],
+    ["Capture days", n(X.days.length), X.days.length ? `${esc(first.day)} to ${esc(last.day)}` : ""],
+    ["Changes", n(X.changes.length), "student states that differ from the day before"],
+    ["Left the student list", n(X.changes.filter(c => !c.dir_classification).length), "a student one day, not the next"]]
+    .map(([l, v, nn]) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("");
+  $("#st-about").innerHTML = "Students per capture day: " + X.days.map(d => `${esc(d.day)} ${n(d.students)}`).join(", ") + ".";
+  const ccols = [{ h: "Between", f: c => `${esc(c.changed_after)}<br>${esc(c.changed_by)}` }, { h: "Person", f: c => who(c.username, "", true, true), w: 1 },
+    { h: "Classification", f: c => stWas(c.prev_dir_classification, c.dir_classification) },
+    { h: "Major", f: c => stWas(c.prev_dir_major, c.dir_major) }, { h: "College", f: c => stWas(c.prev_dir_college, c.dir_college), w: 1 },
+    { h: "Department", f: c => stWas(c.prev_dir_department, c.dir_department), w: 1 }, { h: "Degree awarded", k: "dir_degree_awarded" },
+    { h: "Entra", f: c => stWas(c.prev_entra_status, c.entra_status) }, { h: "Cleanup status", f: c => stWas(c.prev_classification, c.classification) },
+    { h: "Items", n: 1, k: "items" }];
+  const scols = [{ h: "Account", f: s => esc(s.username), w: 1 }, { h: "Classification", k: "dir_classification" },
+    { h: "Major", f: s => esc([s.dir_major, s.dir_major_name].filter(Boolean).join(" ")) }, { h: "College", k: "dir_college", w: 1 },
+    { h: "Department (directory)", k: "dir_department", w: 1 }, { h: "Department (Entra)", k: "entra_department", w: 1 },
+    { h: "Entra", k: "entra_status" }, { h: "Cleanup status", k: "classification" }, { h: "Items", n: 1, k: "items" }];
+  const hit = (q, r) => !q || Object.values(r).join(" ").toLowerCase().includes(q)
+    || ((D.names || {})[stKey(r.username)] || "").toLowerCase().includes(q);
+  const cf = () => { const q = $("#st-cq").value.toLowerCase(), rs = X.changes.filter(c => hit(q, c)); $("#st-cshown").textContent = n(rs.length); table("#st-changes", ccols, rs); };
+  const sf = () => { const q = $("#st-q").value.toLowerCase(), rs = X.students.filter(s => hit(q, s)); $("#st-shown").textContent = n(rs.length); table("#st-list", scols, rs); };
+  $("#st-cq").oninput = cf; $("#st-q").oninput = sf; cf(); sf();
+  $("#st-ccsv").onclick = () => rowsCsv(`student-changes_${X.latest}.csv`, X.changes.map(c => ({ name: (D.names || {})[stKey(c.username)] || "", ...c })));
+  $("#st-csv").onclick = () => rowsCsv(`students_${X.latest}.csv`, X.students);
+}
+const REDRAW = { overview: () => overview(), removals: () => removals(), units: () => units(), content: () => content(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   if (h.startsWith("chg:") && D.edition === "full") {
