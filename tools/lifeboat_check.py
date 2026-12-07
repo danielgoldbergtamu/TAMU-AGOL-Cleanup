@@ -119,12 +119,13 @@ def lifeboat_gis():
                 return original(address if name == host else name, *a, **k)
             getaddrinfo.lifeboat_host = host
             socket.getaddrinfo = getaddrinfo
-    gis = GIS(url, user, password)
+    gis = GIS(url, user, password, timeout=REQUEST_TIMEOUT)
     me = db.check_read_only(gis)
     print(f"connected to the Lifeboat as {me.username} (read-only: {len(me.privileges)} view privileges, checked)")
     return gis
 
 
+REQUEST_TIMEOUT = 60   # seconds per request: an item whose service never answers is recorded as failed, not waited on
 SEARCH_LIMIT = 10000   # a portal search returns at most this many results, however it is paged
 
 
@@ -374,7 +375,7 @@ def main(argv=None):
     run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-lifeboat"
     T.s.clear()
     started = time.perf_counter()
-    agol, lb_gis = T("sign-in", db.agol_gis), T("sign-in", lifeboat_gis)
+    agol, lb_gis = T("sign-in", db.agol_gis, timeout=REQUEST_TIMEOUT), T("sign-in", lifeboat_gis)
     con = db.connect(path=args.db)
     now = datetime.datetime.now()
 

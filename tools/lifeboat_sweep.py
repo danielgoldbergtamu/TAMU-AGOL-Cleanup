@@ -72,14 +72,37 @@ def owner_order(serve_db, work_dir):
         os.remove(copy)
 
 
+def unhanded_runs(db_path):
+    """Check runs with rows not handed over yet: this one, and any run stopped part way (a restart, 7 December 2026:
+    its finished checks are reused by later runs as unchanged, so they would otherwise never reach the site)."""
+    import duckdb
+    with duckdb.connect(db_path) as c:
+        c.execute("CREATE TABLE IF NOT EXISTS SWEEP_HandedOver (run_id VARCHAR, handed_at TIMESTAMP, file VARCHAR)")
+        if not c.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'LIFEBOAT_Check'").fetchone():
+            return []
+        return [r for (r,) in c.execute("SELECT DISTINCT run_id FROM LIFEBOAT_Check WHERE run_id NOT IN (SELECT run_id FROM SWEEP_HandedOver) "
+                                        "ORDER BY run_id").fetchall()]
+
+
+def hand_over(args, label):
+    """Every run not handed over yet, into one file in the inbox, and recorded as handed over."""
+    import duckdb
+    runs = unhanded_runs(args.db)
+    if not runs:
+        return
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    out = os.path.join(args.inbox, f"lifeboat-sweep_{stamp}_{label}.duckdb")
+    lifeboat_export.main(["--db", args.db, "--restored-years", args.restored_years, "--run-id", ",".join(runs), "--out", out])
+    with duckdb.connect(args.db) as c:
+        c.executemany("INSERT INTO SWEEP_HandedOver VALUES (?, ?, ?)", [(r, datetime.datetime.now(), os.path.basename(out)) for r in runs])
+    log(f"handed over {len(runs)} run(s): {', '.join(runs)}")
+
+
 def run_and_hand_over(args, label, check_args):
-    """One check run, its results handed over if it checked anything. Returns (checked, items)."""
+    """One check run, then its results, and those of any run stopped part way, handed over. Returns (checked, items)."""
     run_id, checked, items = lifeboat_check.main(check_args + ["--db", args.db])
-    if checked:
-        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        lifeboat_export.main(["--db", args.db, "--restored-years", args.restored_years, "--run-id", run_id,
-                              "--out", os.path.join(args.inbox, f"lifeboat-sweep_{stamp}_{label}.duckdb")])
     log(f"{label}: {items} items, {checked} checked this time (run {run_id})")
+    hand_over(args, label)
     return checked, items
 
 
@@ -107,6 +130,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
     os.makedirs(args.inbox, exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
+    try:   # what a run stopped part way (a restart) had finished, before anything else
+        hand_over(args, "resumed")
+    except Exception as e:
+        log(f"hand-over of earlier runs failed: {e}")
     passes = 0
     while True:
         passes += 1

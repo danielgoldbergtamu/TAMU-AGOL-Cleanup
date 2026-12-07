@@ -53,7 +53,7 @@ def main(argv=None):
     ap.add_argument("--db", default=os.path.join(db.SCRIPT_DIR, "data", "lifeboat-check.duckdb"))
     ap.add_argument("--restored-years", required=True, help="the reviewed lifeboat_restored_years.csv")
     ap.add_argument("--out", help="file to write (default data/lifeboat-outbox/lifeboat-check_<date-time>.duckdb)")
-    ap.add_argument("--run-id", help="only this check run's rows")
+    ap.add_argument("--run-id", help="only these check runs' rows (comma-separated)")
     args = ap.parse_args(argv)
     years = restored_years(args.restored_years)
     out = args.out or os.path.join(db.SCRIPT_DIR, "data", "lifeboat-outbox", f"lifeboat-check_{datetime.datetime.now():%Y%m%d-%H%M%S}.duckdb")
@@ -67,7 +67,8 @@ def main(argv=None):
             if con.execute("SELECT COUNT(*) FROM duckdb_tables() WHERE database_name = 'src' AND table_name = ?", [t]).fetchone()[0]:
                 has_run = con.execute("SELECT COUNT(*) FROM duckdb_columns() WHERE database_name = 'src' AND table_name = ? "
                                       "AND column_name = 'run_id'", [t]).fetchone()[0]
-                only = " WHERE run_id = '" + args.run_id.replace("'", "''") + "'" if args.run_id and has_run else ""
+                ids = ", ".join("'" + r.strip().replace("'", "''") + "'" for r in (args.run_id or "").split(",") if r.strip())
+                only = f" WHERE run_id IN ({ids})" if ids and has_run else ""
                 con.execute(f"CREATE TABLE {db.q(t)} AS SELECT * FROM src.{db.q(t)}{only}")
         con.execute("CREATE TABLE LIFEBOAT_RestoredYears (year INTEGER, restored_on VARCHAR, said_by VARCHAR, exported_at TIMESTAMP)")
         now = datetime.datetime.now()

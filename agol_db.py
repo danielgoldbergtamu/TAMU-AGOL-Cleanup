@@ -144,7 +144,7 @@ def check_read_only(gis):
     return me
 
 
-def agol_gis(personal=False):
+def agol_gis(personal=False, timeout=None):
     """Signs in to ArcGIS Online as the read-only service account (AGOL_USERNAME, AGOL_PASSWORD, at AGOL_URL,
     default https://www.arcgis.com), and refuses to go on unless the account can only view (check_read_only).
     Without those settings it refuses: it never falls back to another sign-in on its own.
@@ -161,7 +161,9 @@ def agol_gis(personal=False):
     if not (user and password):
         raise SystemExit("REFUSED: AGOL_USERNAME and AGOL_PASSWORD are not set (.env beside agol_db.py, or the "
                          "environment). Sign-in is only as the read-only service account; nothing was read.")
-    gis = GIS(os.environ.get("AGOL_URL") or "https://www.arcgis.com", user, password)
+    # timeout: seconds per request (the library's default is 600, and an item whose service never answers held the
+    # Lifeboat sweep for over 20 minutes, 7 December 2026)
+    gis = GIS(os.environ.get("AGOL_URL") or "https://www.arcgis.com", user, password, **({"timeout": timeout} if timeout else {}))
     me = check_read_only(gis)
     print(f"connected to ArcGIS Online as {me.username} (read-only: {len(me.privileges)} view privileges, checked)")
     return gis
