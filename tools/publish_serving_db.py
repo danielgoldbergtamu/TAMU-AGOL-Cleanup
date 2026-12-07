@@ -28,7 +28,7 @@ from build_dashboard_data import STATUS_CHANGES_VIEW, STUDENT_CHANGES_VIEW  # no
 
 SERVE_NAME = "agol-serve.duckdb"
 TABLES = ["SNAP_MemberStatus", "SNAP_UnitUsage", "SNAP_RemovalSummary", "RUNS",
-          "HIST_Supervisors", "HIST_AccountNetIDs", "HIST_PersonNames", "HIST_EntraGroupNames", "_meta",
+          "HIST_Supervisors", "HIST_AccountNetIDs", "HIST_PersonNames", "HIST_EntraGroupNames", "HIST_EntraUserDetails", "_meta",
           # the account pages, written by dashboard/build_full_dashboard.py
           "DASH_Account", "DASH_AccountItems", "DASH_Names", "DASH_ArcgisLogins", "DASH_PersonOf", "DASH_GroupList", "DASH_ViewData", "DASH_Scope", "DASH_Item", "DASH_Contact",
           # the Lifeboat check's results, for the backup review page (pipeline_daily.lifeboat_results)

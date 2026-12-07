@@ -142,6 +142,9 @@ def account(con, named, key):
               for g in rows(con, """SELECT m.group_id, g.name, COALESCE(g.current_group, false) AS current_group, m.first_seen, m.last_seen, m.held_now
                                     FROM ENTRA_Membership m LEFT JOIN ENTRA_Group g USING (group_id) WHERE m.key = ?
                                     ORDER BY m.held_now DESC, current_group DESC, g.name IS NULL, lower(g.name), m.group_id""", [key])]         if has(con, "ENTRA_Membership") else None
+    # its job details from Entra, every value with the lookups that first and last saw it (kubernetes-config#252)
+    details = [[d["Field"], d["Value"], str(d["FirstSeen"]), str(d["LastSeen"])] for d in rows(con, """SELECT Field, Value, FirstSeen, LastSeen
+        FROM HIST_EntraUserDetails WHERE Username = ? ORDER BY Field, LastSeen DESC, FirstSeen DESC""", [key])] if has(con, "HIST_EntraUserDetails") else None
     # what the ledger did to this account and its content (kubernetes-config#239): each live or undo run, with its set's
     # operation and reason
     ledger = None
@@ -153,7 +156,7 @@ def account(con, named, key):
             FROM DELETE_Action a JOIN DELETE_Set s USING (set_id)
             WHERE a.phase IN ('live', 'deprecate', 'undo') AND (lower(a.owner) = ? OR lower(a.target_id) = ?)
             GROUP BY ALL ORDER BY "at" DESC""", [key, key])]
-    return {"key": key, "account": {k: v for k, v in a.items() if k != "key"}, "items": items, "entra_groups": groups, "ledger": ledger,
+    return {"key": key, "account": {k: v for k, v in a.items() if k != "key"}, "items": items, "entra_groups": groups, "entra_details": details, "ledger": ledger,
             "others": [[o["key"], {k: v for k, v in o.items() if k != "key"}] for o in others],
             **lookups(con, [a["user"], a["supervisor"], *(o["user"] for o in others), *(x[0] for x in items)])}
 

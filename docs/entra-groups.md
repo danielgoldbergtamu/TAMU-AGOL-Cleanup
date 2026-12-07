@@ -21,7 +21,7 @@ cannot be contacted**. Eventually they leave Entra altogether.
 |---|---|---|---|
 | `affiliate:formerstudent@...` | left without graduating, for some months | no | yes |
 | `affiliate:alumni@...` | graduated, for some months | no | yes |
-| `Affiliation - affiliate` (alone, or with `Affiliation - member`) | after former student or alumni ends | no | **no** |
+| `Affiliation - affiliate` (alone, or with `Affiliation - member`) | after former student or alumni ends; **inconclusive**: such owners are held, unless other evidence decides them (7 December 2026) | held | **no** |
 | `employee:faculty:retired@...`, `employee:staff:retired@...` | retired | faculty: yes (decided 1B); staff: no | yes, they keep their email (7 December 2026) |
 | `employee:...:terminated@...` (staff, non-compensated, any campus) | employment or appointment ended | no | **no**, their email ends (7 December 2026) |
 | `member:instructor:current@gv.tamu.edu` | an instructor at Galveston | **yes** | yes | <!-- group names, not people: leak-check: allow -->

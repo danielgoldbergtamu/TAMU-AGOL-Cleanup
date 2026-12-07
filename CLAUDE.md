@@ -32,6 +32,11 @@ membership/active question, we will skip them and come back to them later. I onl
 that we know for certain are going." An owner whose Entra groups leave any doubt about whether they are current (a
 group not yet explained in `docs/entra-groups.md`, or only `Affiliation - member`) is left out of every set. Put them
 on a list to ask Dan about, and do not guess.
+**Affiliate only is a hold** (Dan, 7 December 2026): "It looks like the group affiliate is inconclusive for now, so we
+will have to move on. Treat members of this group with nothing else as holds for now. If they have anything else that
+gives us more evidence, we can use that evidence to decide." An owner whose only Affiliation groups are
+`Affiliation - affiliate` (with or without `Affiliation - member`) is held; other evidence (another group, a
+recorded leaving such as a terminated or retired group, or the job details of kubernetes-config#252) can decide them.
 
 These come from the project's experience and are not optional:
 

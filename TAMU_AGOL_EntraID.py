@@ -26,7 +26,9 @@
 # NetID (its Entra userPrincipalName) to HIST_AccountNetIDs, so that every account of one person, ArcGIS
 # logins with any username included, can be assessed together. Turn all three off with --no-history.
 # Since 7 December 2026 it also writes each group's name (kind=group in the .people.csv), recorded in
-# HIST_EntraGroupNames, so the site can show every member's groups by name (kubernetes-config#234).
+# HIST_EntraGroupNames, so the site can show every member's groups by name (kubernetes-config#234), and each
+# account's job details (title, employee type, company, office, department, account enabled; kind=detail) to
+# HIST_EntraUserDetails (kubernetes-config#252).
 #
 # Configuration (.env beside this file):
 #   ENTRA_TENANT          tenant id or primary domain
@@ -66,7 +68,12 @@ GRAPH = "https://graph.microsoft.com/v1.0"
 # kubernetes-config#234): the names of the groups each member is in, not only their ids
 SCOPES = ("https://graph.microsoft.com/User.Read.All https://graph.microsoft.com/GroupMember.Read.All offline_access")
 BATCH_SIZE = 20                       # Graph's limit per $batch request
-USER_FIELDS = "id,userPrincipalName,mail,department,displayName,givenName,surname"
+# The job details kept for every member found (the maintainer, 7 December 2026, kubernetes-config#252): the title
+# ("Retired" shows someone has left), the kind of employee, the company, the office, the department, and whether the
+# Entra account is enabled. Each value is kept with the lookups that first and last saw it (HIST_EntraUserDetails),
+# blanks included, so a title that goes blank is seen too. User.Read.All covers all of them.
+DETAIL_FIELDS = ("jobTitle", "employeeType", "companyName", "officeLocation", "department", "accountEnabled")
+USER_FIELDS = "id,userPrincipalName,mail,displayName,givenName,surname," + ",".join(DETAIL_FIELDS)
 OUTPUT_COLUMNS = ["Username", "Email", "Name", "EmailsTried", "EntraID_Status", "ManagerEmail",
                   "ManagerDepartment", "UserDepartment", "WorkingEmail", "Groups", "updated_date"]
 
@@ -409,6 +416,35 @@ def record_netids(pairs, run_date):
     print(f"Account NetIDs: {len(frame)} recorded in HIST_AccountNetIDs.")
 
 
+def detail_value(user, field):
+    """A job detail as text: '' when Entra has none, 'true'/'false' for accountEnabled."""
+    v = user.get(field)
+    return "" if v is None else ("true" if v else "false") if isinstance(v, bool) else str(v).strip()
+
+
+def record_details(details, run_date):
+    """Adds (AGOL username, field, value) to HIST_EntraUserDetails: one row per value an account has had, with the
+    lookups that first and last saw it (kubernetes-config#252). Re-recording the same lookup adds no rows."""
+    import pandas as pd
+    from agol_db import connect
+
+    frame = pd.DataFrame(sorted({(u.strip().lower(), f, v) for u, f, v in details}), columns=["Username", "Field", "Value"])
+    frame["seen"] = run_date
+    with connect() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS HIST_EntraUserDetails (Username VARCHAR NOT NULL, Field VARCHAR NOT NULL,
+                       Value VARCHAR NOT NULL, FirstSeen DATE NOT NULL, LastSeen DATE NOT NULL)""")
+        if len(frame):
+            con.register("src", frame)
+            con.execute("""UPDATE HIST_EntraUserDetails t SET LastSeen = GREATEST(t.LastSeen, CAST(s.seen AS DATE)),
+                                  FirstSeen = LEAST(t.FirstSeen, CAST(s.seen AS DATE))
+                           FROM src s WHERE t.Username = s.Username AND t.Field = s.Field AND t.Value = s.Value""")
+            con.execute("""INSERT INTO HIST_EntraUserDetails SELECT s.Username, s.Field, s.Value, CAST(s.seen AS DATE), CAST(s.seen AS DATE)
+                           FROM src s WHERE NOT EXISTS (SELECT 1 FROM HIST_EntraUserDetails t
+                                                        WHERE t.Username = s.Username AND t.Field = s.Field AND t.Value = s.Value)""")
+            con.unregister("src")
+    print(f"Job details: {len(frame)} values recorded in HIST_EntraUserDetails.")
+
+
 def record_supervisors(rows, run_date):
     import pandas as pd
     from agol_db import connect
@@ -452,7 +488,7 @@ def record_history_from_files(lookup_csv_path, run_date=None):
     run_date = run_date or date.fromtimestamp(os.path.getmtime(lookup_csv_path))
     with open(lookup_csv_path, encoding="utf-8-sig", newline="") as fh:
         rows = [{k: (v or "") for k, v in r.items()} for r in csv.DictReader(fh)]
-    names, netids, groups = [], [], []
+    names, netids, groups, details = [], [], [], []
     if os.path.exists(people_file(lookup_csv_path)):
         with open(people_file(lookup_csv_path), encoding="utf-8", newline="") as fh:
             for r in csv.DictReader(fh):
@@ -462,10 +498,14 @@ def record_history_from_files(lookup_csv_path, run_date=None):
                     netids.append((r["key"], r["first"]))
                 elif r["kind"] == "group":   # an Entra group's id and name (kubernetes-config#234)
                     groups.append((r["key"], r["first"]))
+                elif r["kind"] == "detail":  # an account's job detail: field, value (kubernetes-config#252)
+                    details.append((r["key"], r["first"], r["last"]))
     record_supervisors(rows, run_date)
     record_names(names, run_date, "TAMU_AGOL_EntraID.py")
     record_netids(netids, run_date)
     record_group_names(groups, run_date)
+    if details:   # a lookup made before 7 December 2026 has none
+        record_details(details, run_date)
 
 
 # Main
@@ -548,7 +588,7 @@ def main():
     extra = run_all(auth, {**manager_specs, **group_specs}, args.workers, "supervisors and groups")
 
     run_date = date.today()
-    rows, errors, names, netids, group_names = [], [], [], [], {}
+    rows, errors, names, netids, group_names, details = [], [], [], [], {}, []
     for i, member in enumerate(members):
         emails = tried[i]
         row = {"Username": member.get("Username", ""), "Email": member.get("Email", ""), "Name": member.get("Name", ""),
@@ -572,6 +612,7 @@ def main():
                 "Groups": ", ".join(g["id"] for g in groups),   # never cut: a dropped affiliation group reads as "departed"
             })
             names.append((member_key(row["Username"], suffix), user.get("givenName"), user.get("surname"), user.get("displayName")))
+            details += [(row["Username"], f, detail_value(user, f)) for f in DETAIL_FIELDS]
             if user.get("userPrincipalName"):
                 netids.append((row["Username"], user["userPrincipalName"]))
             if m_status == 200 and m_body.get("mail"):
@@ -599,7 +640,8 @@ def main():
         writer = csv.writer(fh, quoting=csv.QUOTE_ALL)
         writer.writerow(["kind", "key", "first", "last", "display"])
         writer.writerows([["name", *n] for n in names] + [["netid", u, n, "", ""] for u, n in netids]
-                         + [["group", g, name, "", ""] for g, name in sorted(group_names.items())])
+                         + [["group", g, name, "", ""] for g, name in sorted(group_names.items())]
+                         + [["detail", u, f, v, ""] for u, f, v in details])
     print(f"{len(group_names)} group names written beside the lookup.")
 
     if not args.no_history:

@@ -393,6 +393,11 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
       Select a group to see everyone in it.</p>
     <div class="listform"><label>Show <select id="av-groups-show"><option value="all">all, held now first</option><option value="now">held now</option><option value="current">current-affiliation groups held now</option><option value="lost">left</option></select></label></div>
     <div class="tw" id="av-groups"></div></div>
+  <div class="card" id="av-details-block" hidden><h3>Job details in Entra</h3>
+    <p class="note">What Entra says about the person's position: job title, employee type, company, office, department, and
+      whether the Entra account is enabled, with the lookups that first and last saw each value (kubernetes-config#252). Earlier
+      values are kept, so a change such as a title becoming "Retired", or going blank, shows here. Recorded from the lookup of
+      7 December 2026 onward; not used to decide anything yet.</p><div class="tw" id="av-details"></div></div>
   <div class="card"><h3 id="av-items-h">Items</h3><p class="note">Select an item's title to open it in ArcGIS Online (sign-in needed); "details" and "audit trail" open its backup check on this site. Tick items to add them to the delete batch.</p>
     <div class="selsum" id="av-sel"></div><div class="tw" id="av-items"></div></div>
 </section>
@@ -1884,6 +1889,17 @@ async function renderAccount(key) {
       if (!rows.length) $("#av-groups").innerHTML = `<p class="muted">${G.length ? "None of these." : "No Entra groups on record: not found in Entra, or not looked up yet."}</p>`;
     };
     show.onchange = draw; draw();
+  }
+  const J = A && A.entra_details;   // job details from Entra, every value seen (kubernetes-config#252)
+  $("#av-details-block").hidden = !J;
+  if (J) {
+    const FIELD = { jobTitle: "Job title", employeeType: "Employee type", companyName: "Company", officeLocation: "Office",
+      department: "Department", accountEnabled: "Entra account enabled" };
+    const newest = {}; for (const d of J) if (!(d[0] in newest) || d[3] > newest[d[0]]) newest[d[0]] = d[3];
+    table("#av-details", [{ h: "Field", f: d => esc(FIELD[d[0]] || d[0]) }, { h: "Value", w: 1, f: d => d[1] ? esc(d[1]) : muted("blank") },
+      { h: "Now", f: d => d[3] === newest[d[0]] ? "now" : '<span class="lb lb-failed">earlier</span>' },
+      { h: "First seen", f: d => esc(d[2]) }, { h: "Last seen", f: d => esc(d[3]) }], J);
+    if (!J.length) $("#av-details").innerHTML = '<p class="muted">None on record: not found in Entra, or not looked up since 7 December 2026.</p>';
   }
   const its = A ? A.items : (D.acct_items || {})[key] || [];
   $("#av-items-h").textContent = a.items > its.length ? `Items (largest ${n(its.length)} of ${n(a.items)})` : `Items (${n(its.length)})`;
