@@ -1411,7 +1411,12 @@ function serverList(id, kind, cols, filters, sort, opts = {}) {
     $(`#${id}-count`).textContent = "Loading…";
     const res = await fetch(`/api/v1/list/${kind}?${query(true)}`, { credentials: "same-origin" }).catch(() => null);
     if (seq !== L.seq) return;   // a newer request is on its way
-    if (!res || !res.ok) { $(`#${id}-count`).textContent = res && res.status === 401 ? "Your sign-in has run out: reload and sign in again." : "Could not load the list."; return; }
+    if (!res || !res.ok) {
+      $(`#${id}-block`).hidden = false;   // say why the list is empty rather than show nothing
+      $(`#${id}-count`).textContent = res && res.status === 401 ? "Your sign-in has run out: reload and sign in again."
+        : res && res.status === 404 ? "No data for this list yet: the next daily run, or a dashboard rebuild, adds it." : "Could not load the list.";
+      return;
+    }
     const X = adopt(await res.json());
     if (seq !== L.seq) return;
     $(`#${id}-block`).hidden = false;
