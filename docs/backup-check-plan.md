@@ -235,3 +235,13 @@ cluster can reach the Lifeboat; that is to be tested first, as a cluster CronJob
 
 **Done when** every item of a restored year has a current result, and the tracker shows, per year, how many are
 candidates (owner gone, nobody current uses it, backup passed).
+
+**Decided (7 December 2026):**
+
+- **It runs on the cluster.** Tested that day from a pod: the Lifeboat's address answers HTTPS with a trusted
+  certificate, but the cluster's DNS does not know its name (an internal campus name). The check therefore maps the
+  name to the address itself (`LIFEBOAT_ADDRESS` in the job's Secret, beside `LIFEBOAT_URL`), so neither goes in a
+  repository.
+- **It runs continuously until every item has been checked**, then keeps going on changed items only. No nightly
+  window. It needs its own shared disk: the job's data disk is ReadWriteOnce and is held by the daily run.
+- **The restored years stay 2010 to 2013** until the maintainer confirms more.
