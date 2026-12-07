@@ -182,6 +182,24 @@ def lifeboat_flags(con, ids):
     return {i: _LIFEBOAT["flags"][i] for i in ids if i in _LIFEBOAT["flags"]}
 
 
+_HELD = {"key": None, "held": {}}
+
+
+def held_flags(con, ids):
+    """{account: why} for the accounts among ids that are held (agol_db.held_accounts: affiliate or member only in
+    Entra), computed once per published copy."""
+    if not has(con, "ENTRA_Membership"):
+        return {}
+    key = con.execute("SELECT COUNT(*), MAX(last_seen) FROM ENTRA_Membership").fetchone()
+    if key != _HELD["key"]:
+        from entra_hold import held_accounts
+        by = {}   # ids reach here through norm(), without AGOL's _suffix; the page asks by the full account key
+        for k, why in held_accounts(con).items():
+            by.setdefault(norm(k), {})[k] = why
+        _HELD["held"], _HELD["key"] = by, key
+    return {k: why for i in ids for k, why in _HELD["held"].get(i, {}).items()}
+
+
 def lookups(con, ids):
     """For the accounts and people a view shows (full edition): their names, the owners of ArcGIS logins, and which
     person each account belongs to, with how many accounts that person has. The page names people from these."""
@@ -203,7 +221,8 @@ def lookups(con, ids):
             places[k] = [unit or "", sub or "", login or "", since or ""]   # and the last sign-in (Dan, 22 October 2026)
     return {"names": pick("DASH_Names", "name"), "accounts": pick("DASH_ArcgisLogins", "email"),
             "person_of": {k: p for k, (p, _) in person_of.items()}, "person_n": {p: n for p, n in person_of.values()},
-            "places": places, "lifeboat": lifeboat_flags(con, item_ids)}
+            "places": places, "lifeboat": lifeboat_flags(con, item_ids),
+            "held": held_flags(con, ids)}
 
 
 def lookups_in(con, text):

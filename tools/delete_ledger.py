@@ -169,12 +169,15 @@ def dry_run(args):
         if s[2] != "delete":
             return dry_run_op(args, con, s[2], kind, rows, protected, now, run_id)
         paths = path_of(kind, rows, args.serve, con, now.date()) if args.serve else {}
+        held = delete_live.Facts(args.serve).hold if args.serve else (lambda _: None)
         out = []
         for r_ in rows:
             tid, title, owner, typ, state, action, why = plan(kind, r_, protected)
             path, note, notice_over = paths.get((owner or "").strip().lower(), ("", "", True))
             has_items = kind == "items" or num(r_.get("lb_items")) > 0
-            if action == "would delete" and path == "normal" and not notice_over:
+            if action == "would delete" and held(owner or ""):
+                action, why = "would skip", held(owner or "")
+            elif action == "would delete" and path == "normal" and not notice_over:
                 action, why = "would skip", f"the 30-day notice is not over (normal path: {note})"
             elif action == "would delete" and path == "normal" and has_items:
                 action, why = "would make private", f"{why}; normal path, deleted a week later ({note})"
@@ -213,6 +216,8 @@ def dry_run_op(args, con, operation, kind, rows, protected, now, run_id):
             action, why = "would skip", "protected account"
         elif facts.current(owner):
             action, why = "would skip", "current on the site's Entra lookup"
+        elif facts.hold(owner):
+            action, why = "would skip", facts.hold(owner)
         elif operation == "disable":
             action, why = "would disable", f"{shared(owner)}made private first (4A); reversible"
         elif kind == "items":

@@ -18,6 +18,7 @@
 
 import os
 import re
+import sys
 
 import duckdb
 import pandas as pd
@@ -86,6 +87,12 @@ def current_groups(con):
                     out.append((str(n), i))
                     have.add(i)
     return out
+
+
+# Held owners (affiliate or member only in Entra; the maintainer, 7 December 2026): dashboard/entra_hold.py, kept apart
+# so the site can use it without pandas.
+sys.path.insert(0, os.path.join(SCRIPT_DIR, "dashboard"))
+from entra_hold import HOLD_GROUPS, held_accounts  # noqa: E402,F401
 
 
 PROTECTED_FILE = "protected_accounts.csv"

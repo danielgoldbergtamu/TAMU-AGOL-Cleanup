@@ -35,6 +35,19 @@ def main():
     want = {"g-emp", "g-gv-instr", "g-gv-fut", "g-tees-gra", "g-enr-fut"}
     assert got == want, sorted(got ^ want)
     assert len(db.current_groups(con)) == len(want), "the reviewed list and the patterns do not repeat a group"
+    # held_accounts: only "Affiliation - affiliate" / "- member" held now; any other Affiliation group is evidence
+    names["G-MEM"] = "Affiliation - member"
+    con.execute("INSERT INTO HIST_EntraGroupNames VALUES ('G-MEM', 'Affiliation - member'), ('G-LIC', 'License - All Users')")
+    con.execute("CREATE TABLE ENTRA_Membership (key VARCHAR, group_id VARCHAR, first_seen DATE, last_seen DATE, held_now BOOLEAN)")
+    con.executemany("INSERT INTO ENTRA_Membership VALUES (?, ?, NULL, NULL, ?)", [
+        ("aff_only", "G-AFF", True), ("aff_only", "G-MEM", True), ("aff_only", "G-LIC", True),
+        ("mem_only", "G-MEM", True), ("mem_only", "G-TERM", False),           # left a group: only what is held now counts
+        ("aff_alum", "G-AFF", True), ("aff_alum", "G-ALUM", True),            # alumni is evidence: not held
+        ("term", "G-MEM", True), ("term", "G-TERM", True),                    # terminated is evidence: not held
+        ("lic_only", "G-LIC", True)])                                         # no Affiliation group at all: not held
+    held = db.held_accounts(con)
+    assert set(held) == {"aff_only", "mem_only"}, held
+    assert held["aff_only"].startswith("affiliate only") and held["mem_only"].startswith("member only"), held
     print("current_groups: all tests passed")
 
 

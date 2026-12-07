@@ -73,6 +73,8 @@ class Facts:
                                "FROM DASH_Account").fetchall():
             k = dict(zip(["key", "user", "email", "classification", "status", "supervisor", "protected", "last_login", "joined"], row))
             self.accounts[norm(k["user"] or k["key"])] = k
+        # held owners: only "Affiliation - affiliate" or "- member" in Entra (the maintainer, 7 December 2026)
+        self.held = db.held_accounts(con)
         self.supervised = set()   # addresses with a supervisor ever recorded (HIST_Supervisors keeps every sighting)
         if "HIST_Supervisors" in tabs:
             self.supervised = {norm(u) for (u,) in con.execute(
@@ -115,6 +117,10 @@ class Facts:
 
     def current(self, user):
         return self.account(user).get("classification") == "current"
+
+    def hold(self, user):
+        """Why the owner is held (affiliate or member only in Entra), or None."""
+        return None if self.current(user) else self.held.get(norm(user))
 
 
 def as_date(v):
@@ -399,6 +405,12 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
             if kind == "accounts":
                 record("account", a["name"], "", a["name"], "account", "", "none", "skipped", "current on today's Entra lookup", "live", "", None)
             continue
+        if facts.hold(k):   # never overridden: only owners known for certain to be gone
+            for iid in a["items"]:
+                record("item", iid, "", a["name"], "", "", "none", "skipped", "the owner is " + facts.hold(k), "live", "", None)
+            if kind == "accounts":
+                record("account", a["name"], "", a["name"], "account", "", "none", "skipped", facts.hold(k), "live", "", None)
+            continue
         live_items = {iid: agol.item(iid) for iid in a["items"]}
         complete, a_ev = acheck.get(k, (None, None))
         ok, why = unreachable(a["name"], facts, today, live=u, account_complete=complete)
@@ -609,6 +621,9 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
             continue
         if facts.current(k):
             record("account", a["name"], "", a["name"], "account", "none", "skipped", "current on today's Entra lookup", path, ev)
+            continue
+        if facts.hold(k):
+            record("account", a["name"], "", a["name"], "account", "none", "skipped", facts.hold(k), path, ev)
             continue
         ids = a["items"] if a["items"] is not None else (facts.shared_items.get(k, []) if from_report else None)
         todo = [i for i in ids if i not in done] if ids is not None else None
