@@ -380,8 +380,31 @@ def backup(con, named):
     for iid, ds in deps.items():
         for d in ds:
             used_by.setdefault(d, []).append(iid)
+    # The sweep's progress by creation year (7 December 2026): items in the newest ArcGIS Online report, and each one's
+    # latest check. Only items of restored years are listed one by one (the others are never offered, and every year
+    # listed would be some 170,000 items); every year is counted.
+    coverage = {}
+    if items_t:
+        for y, n_ in con.execute(f'SELECT year(CAST("Date Created" AS TIMESTAMP)), COUNT(*) FROM {q(items_t)} GROUP BY 1').fetchall():
+            if y is not None:
+                coverage[int(y)] = {"year": int(y), "items": n_, "checked": 0, "passed": 0, "failed": 0, "not_in_lifeboat": 0, "last": ""}
+    for c in checks:
+        y = int(c["backup_year"])
+        v = coverage.setdefault(y, {"year": y, "items": 0, "checked": 0, "passed": 0, "failed": 0, "not_in_lifeboat": 0, "last": ""})
+        v["checked"] += 1
+        if c["passed"]:
+            v["passed"] += 1
+        elif c.get("found") is False:
+            v["not_in_lifeboat"] += 1
+        else:
+            v["failed"] += 1
+        v["last"] = max(v["last"], str(c["checked_at"] or ""))
+    for v in coverage.values():
+        v["restored"] = v["year"] in years
     out, people = [], set()
     for c in checks:
+        if c["backup_year"] not in years:
+            continue
         detail = json.loads(c["detail"] or "{}")
         gids = json.loads(c["group_ids"]) if c.get("group_ids") else []
         glist = []
@@ -419,7 +442,8 @@ def backup(con, named):
                     "used_by": [[u, titles.get(u, "")] for u in used_by.get(c["item_id"], [])],
                     "size": sizes.get(c["item_id"], [0, 0, ""]), "standing": standing})
     runs_ = rows(con, "SELECT run_id, \"at\", from_year, to_year, items, passed, seconds FROM LIFEBOAT_Runs ORDER BY \"at\" DESC LIMIT 1") if has(con, "LIFEBOAT_Runs") else []
-    return {"edition": "full", "items": out, "restored_years": {str(k): v for k, v in years.items()},
+    return {"edition": "full", "items": out, "coverage": sorted(coverage.values(), key=lambda v: v["year"]),
+            "restored_years": {str(k): v for k, v in years.items()},
             "last_run": {k: str(v) for k, v in runs_[0].items()} if runs_ else None, **lookups(con, people)}
 
 

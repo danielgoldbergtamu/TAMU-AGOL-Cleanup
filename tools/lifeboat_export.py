@@ -15,6 +15,9 @@ What goes in, every row so far (the cluster keeps only rows it does not already 
 
 The file names people and items: it goes only to the cluster, never into a repository or an email.
 
+--run-id writes only that run's rows (the sweep, tools/lifeboat_sweep.py, hands over each run as it finishes). The
+file is written under a .part name and renamed when complete, so an inbox never holds half a file.
+
 Usage (ArcGIS Pro clone Python):
     python tools/lifeboat_export.py --restored-years C:\\TAMU\\TAMU-AGOL-Cleanup\\private\\config\\lifeboat_restored_years.csv
 """
@@ -43,30 +46,37 @@ def restored_years(path):
     return [(int(r["year"]), r["restored_on"].strip(), r["said_by"].strip()) for r in rows]
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--db", default=os.path.join(db.SCRIPT_DIR, "data", "lifeboat-check.duckdb"))
     ap.add_argument("--restored-years", required=True, help="the reviewed lifeboat_restored_years.csv")
     ap.add_argument("--out", help="file to write (default data/lifeboat-outbox/lifeboat-check_<date-time>.duckdb)")
-    args = ap.parse_args()
+    ap.add_argument("--run-id", help="only this check run's rows")
+    args = ap.parse_args(argv)
     years = restored_years(args.restored_years)
     out = args.out or os.path.join(db.SCRIPT_DIR, "data", "lifeboat-outbox", f"lifeboat-check_{datetime.datetime.now():%Y%m%d-%H%M%S}.duckdb")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     if os.path.exists(out):
         raise SystemExit(f"{out} exists already. Nothing was written.")
-    with duckdb.connect(out) as con:
+    part = out + ".part"
+    with duckdb.connect(part) as con:
         con.execute(f"ATTACH '{args.db}' AS src (READ_ONLY)")
         for t in TABLES:
             if con.execute("SELECT COUNT(*) FROM duckdb_tables() WHERE database_name = 'src' AND table_name = ?", [t]).fetchone()[0]:
-                con.execute(f"CREATE TABLE {db.q(t)} AS SELECT * FROM src.{db.q(t)}")
+                only = " WHERE run_id = '" + args.run_id.replace("'", "''") + "'" if args.run_id else ""
+                con.execute(f"CREATE TABLE {db.q(t)} AS SELECT * FROM src.{db.q(t)}{only}")
         con.execute("CREATE TABLE LIFEBOAT_RestoredYears (year INTEGER, restored_on VARCHAR, said_by VARCHAR, exported_at TIMESTAMP)")
         now = datetime.datetime.now()
         con.executemany("INSERT INTO LIFEBOAT_RestoredYears VALUES (?, ?, ?, ?)", [(y, o, s, now) for y, o, s in years])
         counts = {t: con.execute(f"SELECT COUNT(*) FROM {db.q(t)}").fetchone()[0]
                   for (t,) in con.execute("SELECT table_name FROM duckdb_tables() WHERE database_name = current_database()").fetchall()}
         con.execute("DETACH src")
+    if os.path.exists(part + ".wal"):
+        os.remove(part + ".wal")
+    os.replace(part, out)
     print(f"wrote {out}: {counts}; restored years {[y for y, _, _ in years]}")
     print(out)   # the last line is the file, for the hand-over script
+    return out
 
 
 if __name__ == "__main__":

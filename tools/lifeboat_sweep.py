@@ -1,0 +1,105 @@
+"""Checks every ArcGIS Online item against its Lifeboat copy, year by year, without stopping (the Lifeboat sweep).
+
+Why: an item can be a removal candidate only when its Lifeboat copy is shown complete: the item, its owner, its
+sharing, groups and their members, and what it uses and what uses it (docs/removal-criteria.md). The maintainer
+decided (7 December 2026) that this runs on the cluster, continuously, until every item has been checked, and then
+keeps going on the items that change (docs/backup-check-plan.md, "Checking every year").
+
+Each pass goes through the years: the reviewed restored years first, oldest first, then every other year from
+--first-year to this year (their results are recorded, but those items are never offered for deletion). For each
+year it runs tools/lifeboat_check.py, which checks only the items never checked, changed since their last check, or
+checked by an older CHECK_VERSION, and saves every result as it goes (a stopped sweep loses nothing). Each year's
+run is handed over at once: tools/lifeboat_export.py --run-id writes its rows into the inbox (--inbox), where the
+next daily or dashboards-only run adds them to the database and the site shows them.
+
+When a whole pass checks nothing new, it waits --idle-hours before the next. A failed year is logged and retried
+in the next pass, after a pause.
+
+Reads only, from ArcGIS Online and the Lifeboat (both accounts checked read-only before each year's run). Writes
+only its own database (--db) and the inbox. Deletes nothing anywhere, except its own handed-over files older than
+--keep-days in the inbox (taken long since by the daily run).
+
+    python tools/lifeboat_sweep.py --db /work/lifeboat-check.duckdb --inbox /handover \
+        --restored-years /config/lifeboat_restored_years.csv
+    python tools/lifeboat_sweep.py ... --once        one pass, then stop (tests)
+"""
+import argparse
+import datetime
+import glob
+import os
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lifeboat_check  # noqa: E402
+import lifeboat_export  # noqa: E402
+
+
+def log(msg):
+    print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
+
+
+def year_order(restored_csv, first_year, last_year=None):
+    """Restored years first (oldest first), then the others up to this year."""
+    last_year = last_year or datetime.date.today().year
+    restored = sorted(y for y in {y for y, _, _ in lifeboat_export.restored_years(restored_csv)} if first_year <= y <= last_year)
+    others = [y for y in range(first_year, last_year + 1) if y not in restored]
+    return restored + others
+
+
+def prune(inbox, keep_days):
+    """The sweep's own handed-over files older than keep_days (the daily run took them long ago)."""
+    cutoff = time.time() - keep_days * 86400
+    for f in glob.glob(os.path.join(inbox, "lifeboat-sweep_*.duckdb")):
+        if os.path.getmtime(f) < cutoff:
+            os.remove(f)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--db", required=True, help="the sweep's own check database")
+    ap.add_argument("--inbox", required=True, help="where each run's results are handed over")
+    ap.add_argument("--restored-years", required=True, help="the reviewed lifeboat_restored_years.csv")
+    ap.add_argument("--first-year", type=int, default=2010, help="the oldest creation year to check (default 2010)")
+    ap.add_argument("--last-year", type=int, help="the newest creation year to check (default this year; tests)")
+    ap.add_argument("--idle-hours", type=float, default=6, help="wait after a pass that checked nothing new")
+    ap.add_argument("--retry-minutes", type=float, default=15, help="wait after a year that failed")
+    ap.add_argument("--keep-days", type=int, default=14, help="handed-over files kept in the inbox")
+    ap.add_argument("--once", action="store_true", help="one pass, then stop")
+    args = ap.parse_args(argv)
+    os.makedirs(args.inbox, exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
+    passes = 0
+    while True:
+        passes += 1
+        years = year_order(args.restored_years, args.first_year, args.last_year)   # read again each pass: the list grows
+        log(f"pass {passes}: years {years}")
+        checked_pass, failed = 0, []
+        for y in years:
+            try:
+                run_id, checked, items = lifeboat_check.main(["--from-year", str(y), "--to-year", str(y), "--db", args.db])
+                checked_pass += checked
+                if checked:
+                    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                    lifeboat_export.main(["--db", args.db, "--restored-years", args.restored_years, "--run-id", run_id,
+                                          "--out", os.path.join(args.inbox, f"lifeboat-sweep_{stamp}_{y}.duckdb")])
+                log(f"{y}: {items} items, {checked} checked this time (run {run_id})")
+            except SystemExit as e:   # a refusal (not read-only, settings missing): stop, and say why
+                log(f"{y}: REFUSED: {e}")
+                raise
+            except Exception:
+                failed.append(y)
+                log(f"{y}: failed, retried next pass:\n{traceback.format_exc()}")
+                time.sleep(args.retry_minutes * 60)
+        prune(args.inbox, args.keep_days)
+        log(f"pass {passes} done: {checked_pass} items checked" + (f"; failed years {failed}" if failed else ""))
+        if args.once:
+            return
+        if checked_pass == 0 and not failed:
+            log(f"nothing new: waiting {args.idle_hours} h")
+            time.sleep(args.idle_hours * 3600)
+
+
+if __name__ == "__main__":
+    main()

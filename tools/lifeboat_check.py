@@ -35,6 +35,8 @@ its last result stands. --recheck checks every item again.
 
 Signs in to ArcGIS Online as the read-only service account and to the Lifeboat as its read-only account
 (LIFEBOAT_URL, LIFEBOAT_USERNAME, LIFEBOAT_PASSWORD in .env), and refuses unless both can only view.
+LIFEBOAT_ADDRESS (optional) is the Lifeboat's IP address, for where its name does not resolve: the cluster's DNS does
+not know the campus-internal name (7 December 2026), so the name is mapped to the address in this process only.
 Reads only; changes nothing in either portal.
 
 Usage (ArcGIS Pro clone Python):
@@ -56,7 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
-CHECK_VERSION = 7   # raise when a test changes, so every item is checked again
+CHECK_VERSION = 8   # 8: the Lifeboat list read past 10,000 items (7 Dec 2026). Raise when a test changes, so every item is checked again
 TESTS = ["found", "type", "owner", "sharing", "groups", "structure", "counts", "files", "dependencies", "usable", "unchanged"]
 FILE_TYPES = {"PDF", "Shapefile", "File Geodatabase", "CSV", "Microsoft Excel", "Microsoft Word", "Microsoft Powerpoint",
               "Image", "KML", "GeoJson", "Service Definition", "Mobile Map Package", "Map Package", "Layer Package",
@@ -95,10 +97,39 @@ def lifeboat_gis():
     if not (url and user and password):
         raise SystemExit("REFUSED: LIFEBOAT_URL, LIFEBOAT_USERNAME and LIFEBOAT_PASSWORD are not set (.env beside "
                          "agol_db.py). Nothing was read.")
+    address = os.environ.get("LIFEBOAT_ADDRESS", "").strip()
+    if address:   # the name, mapped to its address for this process only (certificates are still checked by name)
+        import socket
+        import urllib.parse
+        host, original = urllib.parse.urlparse(url).hostname, socket.getaddrinfo
+        if getattr(socket.getaddrinfo, "lifeboat_host", None) != host:
+            def getaddrinfo(name, *a, **k):
+                return original(address if name == host else name, *a, **k)
+            getaddrinfo.lifeboat_host = host
+            socket.getaddrinfo = getaddrinfo
     gis = GIS(url, user, password)
     me = db.check_read_only(gis)
     print(f"connected to the Lifeboat as {me.username} (read-only: {len(me.privileges)} view privileges, checked)")
     return gis
+
+
+SEARCH_LIMIT = 10000   # a portal search returns at most this many results, however it is paged
+
+
+def search_all(gis, query, start=0, end=None, as_dict=False):
+    """Every item a search finds, past the portal's 10,000-result limit: the creation-time range is halved until each
+    part is under the limit (7 December 2026: the Lifeboat passed 10,000 items, and its list was silently cut there,
+    so items it held were reported missing; ArcGIS Online years since 2018 are over it too)."""
+    end = end if end is not None else int(time.time() * 1000) + 86400000
+    q_ = f"{query} AND created:[{start:019d} TO {end:019d}]"
+    total = gis.content.advanced_search(query=q_, return_count=True)
+    if total >= SEARCH_LIMIT and end > start:
+        mid = (start + end) // 2
+        return search_all(gis, query, start, mid, as_dict) + search_all(gis, query, mid + 1, end, as_dict)
+    found = gis.content.advanced_search(query=q_, max_items=-1, as_dict=as_dict)["results"]
+    if len(found) < total:
+        raise RuntimeError(f"search returned {len(found)} of {total} items ({q_}); nothing was checked")
+    return found
 
 
 def ms_date(ms):
@@ -288,14 +319,16 @@ def compare(a, l, a_groups, lb_group, lb_by_key, lb_items, lb_user, ours):
     return t, d, w
 
 
-def main():
+def main(argv=None):
+    """Checks the years asked for; returns (run id, items checked this time, items in those years)."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--from-year", type=int, required=True)
     ap.add_argument("--to-year", type=int, required=True)
     ap.add_argument("--db", default=os.path.join(db.SCRIPT_DIR, "data", "lifeboat-check.duckdb"))
     ap.add_argument("--recheck", action="store_true", help="check every item again, even unchanged ones")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-lifeboat"
+    T.s.clear()
     started = time.perf_counter()
     agol, lb_gis = T("sign-in", db.agol_gis), T("sign-in", lifeboat_gis)
     con = db.connect(path=args.db)
@@ -304,7 +337,7 @@ def main():
     print("reading the Lifeboat's item and group lists ...")
     # as plain records: an Item object reads its size with a request of its own (8 November 2026: saving the list
     # that way took one request per item); the Item is fetched only for the copies that are checked
-    lb_all = T("Lifeboat lists", lambda: lb_gis.content.advanced_search(query=f"orgid:{lb_gis.properties.id}", max_items=-1, as_dict=True)["results"])
+    lb_all = T("Lifeboat lists", search_all, lb_gis, f"orgid:{lb_gis.properties.id}", as_dict=True)
     lb_items = {i["id"]: i for i in lb_all}
     lb_group_list = T("Lifeboat lists", lb_gis.groups.search, query="*", max_groups=100000)
     lb_by_key = {(g.title.lower(), g.owner.lower()): g.id for g in lb_group_list}
@@ -350,8 +383,7 @@ def main():
     start = int(datetime.datetime(args.from_year, 1, 1, tzinfo=datetime.timezone.utc).timestamp() * 1000)
     end = int(datetime.datetime(args.to_year + 1, 1, 1, tzinfo=datetime.timezone.utc).timestamp() * 1000) - 1
     print(f"reading ArcGIS Online items created {args.from_year} to {args.to_year} ...")
-    agol_items = T("ArcGIS Online list", lambda: agol.content.advanced_search(
-        query=f"orgid:{agol.properties.id} AND created:[{start:019d} TO {end:019d}]", max_items=-1)["results"])
+    agol_items = T("ArcGIS Online list", search_all, agol, f"orgid:{agol.properties.id}", start, end)
     print(f"  {len(agol_items)} items")
 
     org_id, url_key = agol.properties.id, (agol.properties.get("urlKey") or "").lower()
@@ -439,6 +471,7 @@ def main():
         n_ = int((latest[k] == False).sum())  # noqa: E712
         if n_:
             print(f"  failing {k}: {n_}")
+    return run_id, checked, len(agol_items)
 
 
 if __name__ == "__main__":

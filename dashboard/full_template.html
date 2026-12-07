@@ -221,6 +221,10 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     maintainer has reviewed a specific set and approved it in writing. Items whose backup failed, or from a year not yet restored to the
     Lifeboat, are never offered.</p>
   <div class="tiles" id="bk-tiles"></div><p class="note" id="bk-about"></p></div>
+  <div class="card"><h3>Progress by year</h3>
+    <p class="note">The Lifeboat sweep checks every item, year by year, without stopping, and then keeps checking the items that change.
+      Each item's latest check counts. Only items of years restored to the Lifeboat are listed below and can become candidates.</p>
+    <div class="tw" id="bk-coverage"></div></div>
   <div class="card" id="bk-key"><h3>What the standings mean</h3><dl>
     <dt><span class="pill no-current-users">no current users</span></dt><dd>Backed up correctly, and nobody current can use it: the owner has left, it is private or shared only with groups that have no current member. Then nobody, an instructor included, is still using it.</dd>
     <dt><span class="pill in-use">in use</span></dt><dd>Backed up correctly, but someone current can still use it: the owner is current, it is shared with the organization or the public, or one of its groups has a current member.</dd>
@@ -726,6 +730,12 @@ async function backupView() {
     const rows = I.filter(r => !q || [r.title, r.owner, r.item_type, r.standing, ...r.groups.map(g => g.title)].join(" ").toLowerCase().includes(q));
     $("#bk-shown").textContent = n(rows.length); table("#bk-list", cols, rows); };
   $("#bk-q").oninput = filter; filter();
+  const pct = (a, b) => b ? `${Math.round(100 * a / b)}%` : "";
+  table("#bk-coverage", [{ h: "Year", n: 1, k: "year" }, { h: "Restored", f: v => v.restored ? "yes" : '<span class="muted">not yet</span>' },
+    { h: "Items", n: 1, f: v => n(v.items) }, { h: "Checked", n: 1, f: v => `${n(v.checked)} <span class="muted small">${pct(v.checked, v.items)}</span>` },
+    { h: "Passed", n: 1, f: v => n(v.passed) }, { h: "Backup failed", n: 1, f: v => n(v.failed) },
+    { h: "Not in the Lifeboat", n: 1, f: v => n(v.not_in_lifeboat) }, { h: "Not checked yet", n: 1, f: v => n(Math.max(0, v.items - v.checked)) },
+    { h: "Last checked", f: v => esc((v.last || "").slice(0, 16)) }], X.coverage || []);
   $("#bk-list").addEventListener("click", e => { const id = e.target?.dataset?.bk; if (id) backupDetail(id); });
 }
 function backupDetail(id) {

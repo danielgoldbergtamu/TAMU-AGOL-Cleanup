@@ -94,9 +94,12 @@ LIFEBOAT_KEYS = {"LIFEBOAT_Check": ["run_id", "item_id"], "AGOL_Group": ["run_id
 def lifeboat_results(run):
     """The Lifeboat check's results (8 November 2026): each file in the inbox is taken once, and only the rows the
     database does not have yet are added. Nothing is replaced or deleted, so the history of every check is kept.
-    The check itself runs on the workstation (tools/lifeboat_check.py), which can reach the Lifeboat."""
-    inbox = os.environ.get("AGOL_LIFEBOAT_INBOX") or os.path.join(SCRIPT_DIR, "data", "lifeboat-inbox")
-    found = sorted(glob.glob(os.path.join(inbox, "*.duckdb")), key=os.path.getmtime)
+    The check runs on the workstation (tools/lifeboat_check.py, handed over by 16-send-lifeboat-check.ps1) and, since
+    7 December 2026, continuously on the cluster (tools/lifeboat_sweep.py)."""
+    # several inboxes may be given, separated by os.pathsep: the workstation's hand-over and the cluster's Lifeboat
+    # sweep (tools/lifeboat_sweep.py, 7 December 2026), each on its own disk
+    inboxes = (os.environ.get("AGOL_LIFEBOAT_INBOX") or os.path.join(SCRIPT_DIR, "data", "lifeboat-inbox")).split(os.pathsep)
+    found = sorted((f for inbox in inboxes if inbox for f in glob.glob(os.path.join(inbox, "*.duckdb"))), key=os.path.getmtime)
     taken = []
     for path in found:
         digest = hashlib.sha256(open(path, "rb").read()).hexdigest()[:16]
