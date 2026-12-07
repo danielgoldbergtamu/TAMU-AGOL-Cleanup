@@ -26,7 +26,7 @@ Then, in order:
      each of those groups is in the Lifeboat. Content is never reassigned.
 
 Every target gets a DELETE_Action row (phase deprecate or live: what was done, the result, the path and the evidence
-it relied on) and a line in reports/runs/<run id>/delete-results.csv. The protected list is read again before each
+it relied on) and a line in reports/runs/<run id>/results.csv. The protected list is read again before each
 change. At most --cap changes per run.
 """
 import csv
@@ -185,6 +185,17 @@ class ArcGIS:
         from arcgis.gis import SharingLevel
         item["_obj"].sharing.sharing_level = SharingLevel.PRIVATE
 
+    def set_access(self, item, access):
+        """Shares the item again with the organization or the public (undo); its groups are untouched."""
+        from arcgis.gis import SharingLevel
+        item["_obj"].sharing.sharing_level = {"org": SharingLevel.ORG, "public": SharingLevel.EVERYONE}[access]
+
+    def disable_user(self, user):
+        return bool(user["_obj"].disable())
+
+    def enable_user(self, user):
+        return bool(user["_obj"].enable())
+
     def can_delete(self, item):
         r = item["_obj"].delete(dry_run=True)
         return (bool(r.get("can_delete")), json.dumps({k: v for k, v in r.items() if k != "details"}, default=str)[:300]) if isinstance(r, dict) else (bool(r), "")
@@ -197,7 +208,8 @@ class ArcGIS:
         if u is None:
             return None
         return {"username": u.username, "email": getattr(u, "email", ""), "idp": getattr(u, "idpUsername", ""),
-                "last_login": getattr(u, "lastLogin", -1), "created": getattr(u, "created", None), "_obj": u}
+                "last_login": getattr(u, "lastLogin", -1), "created": getattr(u, "created", None),
+                "disabled": bool(getattr(u, "disabled", False)), "_obj": u}
 
     def user_items(self, user):
         u = user["_obj"]
@@ -226,43 +238,73 @@ def lifeboat_recheck(owners, ledger_db):
 
 
 ACTION_COLUMNS = ["set_id", "run_id", "phase", "target_kind", "target_id", "title", "owner", "item_type", "feature_gb", "file_gb",
-                  "lifeboat_state", "action", "result", "message", "acted_at", "path", "evidence_sha256"]
+                  "lifeboat_state", "action", "result", "message", "acted_at", "path", "evidence_sha256", "before_state"]
 
 
 def ensure_columns(con):
     con.execute("ALTER TABLE DELETE_Action ADD COLUMN IF NOT EXISTS path VARCHAR")
     con.execute("ALTER TABLE DELETE_Action ADD COLUMN IF NOT EXISTS evidence_sha256 VARCHAR")
+    con.execute("ALTER TABLE DELETE_Action ADD COLUMN IF NOT EXISTS before_state VARCHAR")   # make-private / disable: for undo
+    con.execute("ALTER TABLE DELETE_Set ADD COLUMN IF NOT EXISTS operation VARCHAR")         # delete, make-private, disable
 
 
 def refuse(msg):
     raise SystemExit(f"REFUSED: {msg} Nothing was changed.")
 
 
-def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat_recheck, now=None, cap=DEFAULT_CAP,
-        limit=None, permanent=False, protected=None, out_dir=None):
-    """Runs the set. Returns the result rows. agol: an ArcGIS (or a fake); None signs in as the maintainer."""
+def preflight(set_id, csv_path, ledger_db, serve, confirm, today, operations):
+    """The checks every live run makes first. Returns (kind, rows, facts)."""
     from delete_ledger import connect, read_set_file
-    now = now or datetime.datetime.now()
-    today = now.date()
     if confirm != set_id:
         refuse(f"--confirm must repeat the set id ({set_id}).")
     kind, _, rows, sha = read_set_file(csv_path)
     with connect(ledger_db) as con:
         ensure_columns(con)
-        s = con.execute("SELECT kind, source_sha256 FROM DELETE_Set WHERE set_id = ?", [set_id]).fetchone()
+        s = con.execute("SELECT kind, source_sha256, COALESCE(operation, 'delete') FROM DELETE_Set WHERE set_id = ?", [set_id]).fetchone()
         if not s:
             refuse(f"no set {set_id} in the ledger.")
         if s[1] != sha:
             refuse("this file is not the one recorded for the set (its SHA-256 differs).")
+        if s[2] not in operations:
+            refuse(f"set {set_id} was recorded for the operation {s[2]}, not {' or '.join(operations)}.")
         if not con.execute("SELECT 1 FROM DELETE_Action WHERE set_id = ? AND phase = 'dry-run' AND CAST(acted_at AS DATE) = ?",
                            [set_id, today]).fetchone():
             refuse("no dry run of this set today. Run delete_ledger.py dry-run first.")
-        deprecated = {t: at for t, at in con.execute(
-            "SELECT target_id, MAX(acted_at) FROM DELETE_Action WHERE set_id = ? AND phase = 'deprecate' AND result = 'made private' "
-            "GROUP BY 1", [set_id]).fetchall()}
     facts = Facts(serve)
     if facts.lookup_day != today:
         refuse(f"the site's database is from the Entra lookup of {facts.lookup_day}, not today. Copy today's with tools/fetch_site_db.py.")
+    return kind, rows, facts
+
+
+def save(out, ledger_db, out_dir, set_id, run_id):
+    """The run's rows into DELETE_Action (append-only) and its results CSV."""
+    from delete_ledger import connect
+    with connect(ledger_db) as con:
+        ensure_columns(con)
+        con.executemany(f"INSERT INTO DELETE_Action ({', '.join(ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(ACTION_COLUMNS))})",
+                        [[o.get(c) for c in ACTION_COLUMNS] for o in out])
+    path_csv = os.path.join(out_dir, "results.csv")
+    with open(path_csv, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=ACTION_COLUMNS)
+        w.writeheader()
+        w.writerows([{c: o.get(c) for c in ACTION_COLUMNS} for o in out])
+    tally = {}
+    for o in out:
+        tally[o["result"]] = tally.get(o["result"], 0) + 1
+    print(f"Run {run_id} of set {set_id}: " + ", ".join(f"{v} {k}" for k, v in sorted(tally.items())) + f". Results: {path_csv}")
+
+
+def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat_recheck, now=None, cap=DEFAULT_CAP,
+        limit=None, permanent=False, protected=None, out_dir=None):
+    """Runs a delete set. Returns the result rows. agol: an ArcGIS (or a fake); None signs in as the maintainer."""
+    from delete_ledger import connect
+    now = now or datetime.datetime.now()
+    today = now.date()
+    kind, rows, facts = preflight(set_id, csv_path, ledger_db, serve, confirm, today, ("delete",))
+    with connect(ledger_db) as con:
+        deprecated = {t: at for t, at in con.execute(
+            "SELECT target_id, MAX(acted_at) FROM DELETE_Action WHERE set_id = ? AND phase = 'deprecate' AND result = 'made private' "
+            "GROUP BY 1", [set_id]).fetchall()}
     protected = db.protected_accounts if protected is None else protected
     if limit:
         rows = rows[:limit]
@@ -436,17 +478,165 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
         except Exception as e:
             record("account", a["name"], "", a["name"], "account", "", "delete", "failed", str(e)[:500], "live", path, a_ev)
 
+    save(out, ledger_db, out_dir, set_id, run_id)
+    return out
+
+
+# ---- make-private and disable (kubernetes-config#239; decided 7 December 2026, 1A 2A 3A 4A 5A) ----------------------
+# Both are reversible, so neither needs a Lifeboat backup or the 30-day notice (3A); each still needs its dry run and
+# the go-ahead in chat for that set and run, and records the same audit trail as a delete, plus the state before, which
+# `undo` puts back.
+
+SHARED = ("org", "public")   # 2A: every item shared with the organization or the public; groups are kept (1A)
+
+
+def latest_account_checks(ledger_db):
+    with duckdb.connect(ledger_db, read_only=True) as c:
+        if not c.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'LIFEBOAT_AccountCheck'").fetchone():
+            return {}
+        return {norm(a): (ok, e) for a, ok, e in c.execute(
+            "SELECT account, complete, evidence_sha256 FROM LIFEBOAT_AccountCheck "
+            "QUALIFY ROW_NUMBER() OVER (PARTITION BY lower(account) ORDER BY verified_at DESC) = 1").fetchall()}
+
+
+def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, now=None, cap=DEFAULT_CAP, limit=None,
+           protected=None, out_dir=None):
+    """Runs a make-private or disable set. disable also makes the account's content private first (4A)."""
+    now = now or datetime.datetime.now()
+    kind, rows, facts = preflight(set_id, csv_path, ledger_db, serve, confirm, now.date(), (operation,))
+    protected = db.protected_accounts if protected is None else protected
+    if kind == "items" and operation == "disable":
+        refuse("a disable set lists accounts, not items.")
+    rows = rows[:limit] if limit else rows
+    agol = agol or ArcGIS(db.agol_gis(personal=True))
+    run_id = f"{now:%Y%m%d-%H%M%S}-{operation}"
+    out_dir = out_dir or os.path.join(db.reports_dir(), "runs", run_id)
+    os.makedirs(out_dir, exist_ok=True)
+    checks = latest_account_checks(ledger_db)
+    out, changes = [], [0]
+
+    def record(kind_, tid, title, owner, typ, action, result, message, path="", ev=None, before=None):
+        out.append({"set_id": set_id, "run_id": run_id, "phase": "live", "target_kind": kind_, "target_id": tid, "title": title,
+                    "owner": owner, "item_type": typ, "feature_gb": 0.0, "file_gb": 0.0, "lifeboat_state": "", "action": action,
+                    "result": result, "message": message, "acted_at": datetime.datetime.now(), "path": path, "evidence_sha256": ev,
+                    "before_state": json.dumps(before) if before is not None else None})
+
+    def allowed():
+        if changes[0] >= cap:
+            return False
+        changes[0] += 1
+        return True
+
+    accounts = {}
+    for r in rows:
+        name = r.get("owner") if kind == "items" else (r.get("user") or r.get("key"))
+        a = accounts.setdefault(norm(name), {"name": name, "items": [] if kind == "items" else None})
+        if kind == "items":
+            a["items"].append(r["item_id"])
+    for k, a in accounts.items():
+        ok_, ev = checks.get(k, (None, None))
+        path = "unreachable" if unreachable(a["name"], facts, now.date(), account_complete=ok_)[0] else "normal"
+        if k in protected() or (facts.account(k).get("protected") or "").strip() not in ("", "None", "false", "False"):
+            record("account", a["name"], "", a["name"], "account", "none", "skipped", "protected account", path, ev)
+            continue
+        if facts.current(k):
+            record("account", a["name"], "", a["name"], "account", "none", "skipped", "current on today's Entra lookup", path, ev)
+            continue
+        u = agol.user(a["name"])
+        if u is None:
+            record("account", a["name"], "", a["name"], "account", "none", "gone", "account no longer in ArcGIS Online", path, ev)
+            continue
+        for iid in (a["items"] if a["items"] is not None else agol.user_items(u)):
+            it = agol.item(iid)
+            if it is None:
+                record("item", iid, "", a["name"], "", "none", "gone", "no longer in ArcGIS Online", path)
+                continue
+            if norm(it["owner"]) != k:
+                record("item", iid, it["title"], it["owner"], it["type"], "none", "skipped", f"owner is now {it['owner']}", path)
+                continue
+            before = {"access": it["access"], "groups": it["groups"]}
+            if it["access"] not in SHARED:
+                record("item", iid, it["title"], a["name"], it["type"], "none", "unchanged", f"already {it['access']}", path, before=before)
+                continue
+            if k in protected() or not allowed():
+                record("item", iid, it["title"], a["name"], it["type"], "make private", "not reached" if k not in protected() else "skipped",
+                       f"the run's cap ({cap})" if k not in protected() else "protected account", path, before=before)
+                continue
+            try:
+                agol.make_private(it)
+                record("item", iid, it["title"], a["name"], it["type"], "make private", "made private",
+                       f"was {it['access']}; groups kept ({len(it['groups'])})", path, before=before)
+            except Exception as e:
+                record("item", iid, it["title"], a["name"], it["type"], "make private", "failed", str(e)[:500], path, before=before)
+        if operation != "disable":
+            continue
+        before = {"disabled": u.get("disabled", False)}
+        if u.get("disabled"):
+            record("account", a["name"], "", a["name"], "account", "none", "unchanged", "already disabled", path, ev, before)
+        elif k in protected() or not allowed():
+            record("account", a["name"], "", a["name"], "account", "disable", "not reached" if k not in protected() else "skipped",
+                   f"the run's cap ({cap})" if k not in protected() else "protected account", path, ev, before)
+        else:
+            try:
+                done = agol.disable_user(u)
+                record("account", a["name"], "", a["name"], "account", "disable", "disabled" if done else "failed", "", path, ev, before)
+            except Exception as e:
+                record("account", a["name"], "", a["name"], "account", "disable", "failed", str(e)[:500], path, ev, before)
+    save(out, ledger_db, out_dir, set_id, run_id)
+    return out
+
+
+def undo(set_id, run_id, ledger_db, confirm, agol=None, now=None, out_dir=None):
+    """Puts back what a make-private or disable run changed (5A): each item shared again as it was recorded, each account
+    enabled again. Skips anything changed since (gone, owner changed, shared again already). Recorded as phase undo."""
+    from delete_ledger import connect
+    now = now or datetime.datetime.now()
+    if confirm != set_id:
+        refuse(f"--confirm must repeat the set id ({set_id}).")
     with connect(ledger_db) as con:
         ensure_columns(con)
-        con.executemany(f"INSERT INTO DELETE_Action ({', '.join(ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(ACTION_COLUMNS))})",
-                        [[o[c] for c in ACTION_COLUMNS] for o in out])
-    path_csv = os.path.join(out_dir, "delete-results.csv")
-    with open(path_csv, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=ACTION_COLUMNS)
-        w.writeheader()
-        w.writerows(out)
-    tally = {}
-    for o in out:
-        tally[o["result"]] = tally.get(o["result"], 0) + 1
-    print(f"Run {run_id} of set {set_id}: " + ", ".join(f"{v} {k}" for k, v in sorted(tally.items())) + f". Results: {path_csv}")
+        done = con.execute("SELECT target_kind, target_id, owner, result, before_state FROM DELETE_Action WHERE set_id = ? AND run_id = ? "
+                           "AND phase = 'live' AND result IN ('made private', 'disabled') ORDER BY target_kind DESC", [set_id, run_id]).fetchall()
+        undone = {t for (t,) in con.execute("SELECT target_id FROM DELETE_Action WHERE set_id = ? AND phase = 'undo' AND message LIKE ? "
+                                            "AND result IN ('shared again', 'enabled')", [set_id, f"run {run_id}%"]).fetchall()}
+    if not done:
+        refuse(f"run {run_id} of set {set_id} made nothing private and disabled nothing.")
+    agol = agol or ArcGIS(db.agol_gis(personal=True))
+    undo_id = f"{now:%Y%m%d-%H%M%S}-undo"
+    out_dir = out_dir or os.path.join(db.reports_dir(), "runs", undo_id)
+    os.makedirs(out_dir, exist_ok=True)
+    out = []
+
+    def record(kind_, tid, owner, action, result, message):
+        out.append({"set_id": set_id, "run_id": undo_id, "phase": "undo", "target_kind": kind_, "target_id": tid, "owner": owner,
+                    "action": action, "result": result, "message": f"run {run_id}: {message}", "acted_at": datetime.datetime.now()})
+
+    for kind_, tid, owner, result, before in done:
+        before = json.loads(before or "{}")
+        if tid in undone:
+            record(kind_, tid, owner, "none", "skipped", "undone already")
+            continue
+        try:
+            if kind_ == "account":   # accounts first (ORDER BY target_kind DESC), so their items can be shared again
+                u = agol.user(tid)
+                if u is None:
+                    record(kind_, tid, owner, "none", "gone", "account no longer in ArcGIS Online")
+                elif not u.get("disabled"):
+                    record(kind_, tid, owner, "none", "skipped", "enabled already")
+                else:
+                    record(kind_, tid, owner, "enable", "enabled" if agol.enable_user(u) else "failed", "")
+                continue
+            it = agol.item(tid)
+            if it is None:
+                record(kind_, tid, owner, "none", "gone", "no longer in ArcGIS Online")
+            elif norm(it["owner"]) != norm(owner):
+                record(kind_, tid, owner, "none", "skipped", f"owner is now {it['owner']}")
+            elif it["access"] != "private":
+                record(kind_, tid, owner, "none", "skipped", f"shared already ({it['access']})")
+            else:
+                agol.set_access(it, before["access"])
+                record(kind_, tid, owner, "share again", "shared again", f"as {before['access']}, as recorded")
+        except Exception as e:
+            record(kind_, tid, owner, "undo", "failed", str(e)[:500])
+    save(out, ledger_db, out_dir, set_id, undo_id)
     return out

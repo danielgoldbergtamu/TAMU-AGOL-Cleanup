@@ -51,8 +51,14 @@ REASONS = {
     "test-delete": "Test delete: the restore test before the first real set",
     "owner-request": "The owner, or their supervisor, asked for it",
     "duplicate": "Duplicate of an item that is kept",
+    "stop-bot-views": "Content of departed owners taken off the web, so bots stop reading it and its last-viewed date means something again",
+    "disable-departed": "Accounts of people who have left, disabled (reversible)",
     "other": "Other: the reason text says why",
 }
+# what a set does (kubernetes-config#239, 7 December 2026): every operation gets the same audit trail as a delete
+OPERATIONS = ("delete", "make-private", "disable")
+SET_COLUMNS = ["set_id", "created_at", "kind", "reason_code", "reason_text", "approved_by", "approved_on", "approval_quote", "source_file",
+               "source_sha256", "criteria", "targets", "feature_gb", "file_gb", "recorded_by", "machine", "operation"]
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS DELETE_Set (
         set_id VARCHAR PRIMARY KEY, created_at TIMESTAMP, kind VARCHAR, reason_code VARCHAR, reason_text VARCHAR,
@@ -94,6 +100,7 @@ def connect(path):
     con = duckdb.connect(path)
     for s in SCHEMA:
         con.execute(s)
+    con.execute("ALTER TABLE DELETE_Set ADD COLUMN IF NOT EXISTS operation VARCHAR")   # older sets: delete
     return con
 
 
@@ -105,16 +112,19 @@ def new_set(args):
             raise SystemExit(f"--{name.replace('_', '-')} is required. Nothing was recorded.")
     kind, criteria, rows, sha = read_set_file(args.csv)
     now = datetime.datetime.now()
+    args.operation = getattr(args, "operation", None) or "delete"
+    if args.operation == "disable" and kind != "accounts":
+        raise SystemExit("A disable set lists accounts: use the Accounts page's CSV, not an items file. Nothing was recorded.")
     set_id = f"{now:%Y%m%d}-{args.reason_code}-{sha[:8]}"
     with connect(args.db) as con:
         if con.execute("SELECT 1 FROM DELETE_Set WHERE source_sha256 = ?", [sha]).fetchone():
             raise SystemExit(f"This file is recorded already, as set {con.execute('SELECT set_id FROM DELETE_Set WHERE source_sha256 = ?', [sha]).fetchone()[0]}.")
-        con.execute("INSERT INTO DELETE_Set VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        con.execute(f"INSERT INTO DELETE_Set ({', '.join(SET_COLUMNS)}) VALUES ({', '.join('?' * len(SET_COLUMNS))})",
                     [set_id, now, kind, args.reason_code, args.reason.strip(), args.approved_by.strip(), args.approved_on.strip(),
                      args.approval_quote.strip(), os.path.basename(args.csv), sha, criteria, len(rows),
                      round(sum(num(r.get("feature_gb")) for r in rows), 4), round(sum(num(r.get("file_gb")) for r in rows), 4),
-                     getpass.getuser(), socket.gethostname()])
-    print(f"Recorded set {set_id}: {len(rows)} {kind}, reason {args.reason_code}. Nothing was deleted.")
+                     getpass.getuser(), socket.gethostname(), args.operation])
+    print(f"Recorded set {set_id}: {args.operation}, {len(rows)} {kind}, reason {args.reason_code}. Nothing was changed.")
     print(set_id)
     return set_id
 
@@ -145,7 +155,7 @@ def plan(kind, row, protected):
 def dry_run(args):
     kind, _, rows, sha = read_set_file(args.csv)
     with connect(args.db) as con:
-        s = con.execute("SELECT kind, source_sha256 FROM DELETE_Set WHERE set_id = ?", [args.set]).fetchone()
+        s = con.execute("SELECT kind, source_sha256, COALESCE(operation, 'delete') FROM DELETE_Set WHERE set_id = ?", [args.set]).fetchone()
         if not s:
             raise SystemExit(f"No set {args.set}. Record it first with new-set.")
         if s[1] != sha:
@@ -155,6 +165,8 @@ def dry_run(args):
         run_id = f"{now:%Y%m%d-%H%M%S}-dry-run"
         import delete_live
         delete_live.ensure_columns(con)
+        if s[2] != "delete":
+            return dry_run_op(args, con, s[2], kind, rows, protected, now, run_id)
         paths = path_of(kind, rows, args.serve, con, now.date()) if args.serve else {}
         out = []
         for r_ in rows:
@@ -170,11 +182,43 @@ def dry_run(args):
             elif action == "would delete" and path == "unreachable":
                 why += "; unreachable owner: no week, no notice"
             out.append([args.set, run_id, "dry-run", kind[:-1], tid, title, owner, typ, num(r_.get("feature_gb")), num(r_.get("file_gb")),
-                        state, action, "not run (dry run)", why, now, path, None])
+                        state, action, "not run (dry run)", why, now, path, None, None])
         con.executemany(f"INSERT INTO DELETE_Action ({', '.join(delete_live.ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(delete_live.ACTION_COLUMNS))})", out)
     would = sum(1 for o in out if o[11] in ("would delete", "would make private"))
     print(f"Dry run {run_id} of set {args.set}: {sum(1 for o in out if o[11] == 'would delete')} would be deleted now, "
           f"{sum(1 for o in out if o[11] == 'would make private')} made private first, {len(out) - would} skipped. Nothing was deleted.")
+
+
+def dry_run_op(args, con, operation, kind, rows, protected, now, run_id):
+    """The dry run of a make-private or disable set: per account (or item), what the live run would do. Which items are
+    shared is read only by the live run, from ArcGIS Online."""
+    import delete_live
+    if not args.serve:
+        raise SystemExit("A make-private or disable dry run needs --serve (today's site database), to leave out current accounts. "
+                         "Nothing was recorded.")
+    facts = delete_live.Facts(args.serve)
+    paths = path_of(kind, rows, args.serve, con, now.date())
+    out = []
+    for r_ in rows:
+        owner = (r_.get("owner") if kind == "items" else r_.get("user") or r_.get("key") or "").strip()
+        tid = r_.get("item_id") if kind == "items" else r_.get("key") or owner
+        a = facts.account(owner)
+        if owner.lower() in protected or (a.get("protected") or "").strip() not in ("", "None", "false", "False"):
+            action, why = "would skip", "protected account"
+        elif facts.current(owner):
+            action, why = "would skip", "current on the site's Entra lookup"
+        elif operation == "disable":
+            action, why = "would disable", "every item it owns shared with the organization or the public is made private first (4A); reversible"
+        elif kind == "items":
+            action, why = "would make private", "if shared with the organization or the public; groups kept; reversible"
+        else:
+            action, why = "would make private", "every item it owns shared with the organization or the public; groups kept; reversible"
+        out.append([args.set, run_id, "dry-run", kind[:-1], tid, r_.get("title", ""), owner, r_.get("item_type", "account" if kind == "accounts" else ""),
+                    num(r_.get("feature_gb")), num(r_.get("file_gb")), r_.get("lifeboat_backup", ""), action, "not run (dry run)", why, now,
+                    paths.get(owner.lower(), ("",))[0], None, None])
+    con.executemany(f"INSERT INTO DELETE_Action ({', '.join(delete_live.ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(delete_live.ACTION_COLUMNS))})", out)
+    would = sum(1 for o in out if o[11] != "would skip")
+    print(f"Dry run {run_id} of {operation} set {args.set}: {would} would be changed, {len(out) - would} skipped. Nothing was changed.")
 
 
 def path_of(kind, rows, serve, con, today):
@@ -205,16 +249,30 @@ def path_of(kind, rows, serve, con, today):
 def live(args):
     """Runs the set against ArcGIS Online. Only on the maintainer's go-ahead in chat for this set and run."""
     import delete_live
-    delete_live.run(args.set, args.csv, args.db, args.serve, args.confirm, cap=args.cap, limit=args.limit, permanent=args.permanent)
+    with connect(args.db) as con:
+        op = (con.execute("SELECT COALESCE(operation, 'delete') FROM DELETE_Set WHERE set_id = ?", [args.set]).fetchone() or ["delete"])[0]
+    if op == "delete":
+        delete_live.run(args.set, args.csv, args.db, args.serve, args.confirm, cap=args.cap, limit=args.limit, permanent=args.permanent)
+    else:
+        delete_live.run_op(args.set, args.csv, args.db, args.serve, args.confirm, op, cap=args.cap, limit=args.limit)
+
+
+def undo(args):
+    """Puts back what a make-private or disable run changed. Only on the maintainer's go-ahead in chat."""
+    import delete_live
+    delete_live.undo(args.set, args.run, args.db, args.confirm)
 
 
 def list_sets(args):
+    """Each set (operation, size, reason, approval date), then each of its runs: phase, when, and what happened."""
     with connect(args.db) as con:
-        for row in con.execute("""SELECT s.set_id, s.kind, s.targets, s.reason_code, s.approved_on,
-                                          COUNT(DISTINCT a.run_id) FILTER (WHERE a.phase = 'dry-run'),
-                                          COUNT(DISTINCT a.run_id) FILTER (WHERE a.phase = 'live')
-                                   FROM DELETE_Set s LEFT JOIN DELETE_Action a USING (set_id) GROUP BY ALL ORDER BY 1""").fetchall():
-            print(*row, sep="\t")
+        sets = con.execute("SELECT set_id, COALESCE(operation, 'delete'), kind, targets, reason_code, approved_on FROM DELETE_Set ORDER BY created_at").fetchall()
+        for set_id, op, kind, n, code, on in sets:
+            print(f"{set_id}	{op}	{n} {kind}	{code}	approved {on}")
+            for run_id, phase, at, summary in con.execute("""SELECT run_id, any_value(phase), MIN(acted_at),
+                    string_agg(result || ' ' || k, ', ') FROM (SELECT run_id, phase, acted_at, result, COUNT(*) OVER (PARTITION BY run_id, result) AS k
+                    FROM DELETE_Action WHERE set_id = ?) GROUP BY run_id ORDER BY 3""", [set_id]).fetchall():
+                print(f"    {run_id}	{phase}	{at:%Y-%m-%d %H:%M}	" + ", ".join(sorted(set(summary.split(", ")))))
 
 
 def main(argv=None):
@@ -223,6 +281,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     n = sub.add_parser("new-set", help="record a set: its file, reason and approval (deletes nothing)")
     n.add_argument("--csv", required=True)
+    n.add_argument("--operation", choices=OPERATIONS, default="delete",
+                   help="what the set does: delete, make-private (content off the web, groups kept) or disable (accounts; content made private too)")
     n.add_argument("--reason-code", required=True, choices=list(REASONS))
     n.add_argument("--reason", required=True, help="why, in the maintainer's words")
     n.add_argument("--approved-by", required=True)
@@ -240,9 +300,13 @@ def main(argv=None):
     l_.add_argument("--cap", type=int, default=200, help="most changes (made private, deleted) in this run")
     l_.add_argument("--limit", type=int, help="only the first N rows of the set (the restore test: 1)")
     l_.add_argument("--permanent", action="store_true", help="delete permanently instead of to the recycle bin")
+    u_ = sub.add_parser("undo", help="put back what a make-private or disable run changed: ONLY on the maintainer's go-ahead in chat")
+    u_.add_argument("--set", required=True)
+    u_.add_argument("--run", required=True, help="the run id to undo (delete_ledger.py list shows each set's runs)")
+    u_.add_argument("--confirm", required=True, help="the set id again")
     sub.add_parser("list", help="the recorded sets")
     args = ap.parse_args(argv)
-    {"new-set": new_set, "dry-run": dry_run, "live": live, "list": list_sets}[args.cmd](args)
+    {"new-set": new_set, "dry-run": dry_run, "live": live, "undo": undo, "list": list_sets}[args.cmd](args)
 
 
 if __name__ == "__main__":

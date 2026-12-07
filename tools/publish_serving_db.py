@@ -158,7 +158,7 @@ def main():
                 FROM job.LIFEBOAT_Check QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1""")
             if "HIST_OrganizationItems" in {t for (t,) in con.execute("SELECT table_name FROM duckdb_tables() WHERE database_name = 'job'").fetchall()}:
                 live = ("""SELECT a.target_id, a.set_id, s.reason_code, s.reason_text, a.acted_at FROM job.DELETE_Action a
-                           JOIN job.DELETE_Set s USING (set_id) WHERE a.phase = 'live' AND a.result = 'done'
+                           JOIN job.DELETE_Set s USING (set_id) WHERE a.phase = 'live' AND a.result IN ('done', 'deleted')
                            QUALIFY ROW_NUMBER() OVER (PARTITION BY a.target_id ORDER BY a.acted_at DESC) = 1"""
                         if "DELETE_Action" in names else
                         "SELECT NULL::VARCHAR AS target_id, NULL::VARCHAR AS set_id, NULL::VARCHAR AS reason_code, "

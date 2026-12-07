@@ -142,7 +142,18 @@ def account(con, named, key):
               for g in rows(con, """SELECT m.group_id, g.name, COALESCE(g.current_group, false) AS current_group, m.first_seen, m.last_seen, m.held_now
                                     FROM ENTRA_Membership m LEFT JOIN ENTRA_Group g USING (group_id) WHERE m.key = ?
                                     ORDER BY m.held_now DESC, current_group DESC, g.name IS NULL, lower(g.name), m.group_id""", [key])]         if has(con, "ENTRA_Membership") else None
-    return {"key": key, "account": {k: v for k, v in a.items() if k != "key"}, "items": items, "entra_groups": groups,
+    # what the ledger did to this account and its content (kubernetes-config#239): each live or undo run, with its set's
+    # operation and reason
+    ledger = None
+    if has(con, "DELETE_Action") and has(con, "DELETE_Set"):
+        op = "COALESCE(s.operation, 'delete')" if "operation" in columns_of(con, "DELETE_Set") else "'delete'"
+        ledger = [{k: (str(v)[:16] if k == "at" else v) for k, v in x.items()} for x in rows(con, f"""
+            SELECT a.set_id, {op} AS operation, s.reason_code, s.reason_text, a.run_id, a.phase, MIN(a.acted_at) AS "at", a.result,
+                   COUNT(*) FILTER (WHERE a.target_kind = 'item') AS items, bool_or(a.target_kind = 'account') AS account
+            FROM DELETE_Action a JOIN DELETE_Set s USING (set_id)
+            WHERE a.phase IN ('live', 'deprecate', 'undo') AND (lower(a.owner) = ? OR lower(a.target_id) = ?)
+            GROUP BY ALL ORDER BY "at" DESC""", [key, key])]
+    return {"key": key, "account": {k: v for k, v in a.items() if k != "key"}, "items": items, "entra_groups": groups, "ledger": ledger,
             "others": [[o["key"], {k: v for k, v in o.items() if k != "key"}] for o in others],
             **lookups(con, [a["user"], a["supervisor"], *(o["user"] for o in others), *(x[0] for x in items)])}
 
@@ -736,6 +747,10 @@ def removed_list(con, named, q="", kind="", reason="", release="", held="", sort
     return out
 
 
+def columns_of(con, table):
+    return {c for (c,) in con.execute("SELECT column_name FROM duckdb_columns() WHERE table_name = ?", [table]).fetchall()}
+
+
 def removals_done(con, named):
     """The deletion ledger (full edition only; kubernetes-config#230): every recorded set with its reason and approval,
     and each run of it (dry or live) with what was done, or would be, to each item or account."""
@@ -755,7 +770,7 @@ def removals_done(con, named):
         runs = {}
         for a in by_set.get(s_["set_id"], []):
             v = runs.setdefault(a["run_id"], {"run_id": a["run_id"], "phase": a["phase"], "at": a["at"], "delete": 0, "skip": 0, "feature_gb": 0.0})
-            if a["action"] in ("would delete", "deleted", "made private", "account removed"):
+            if a["result"] in ("deleted", "done", "made private", "disabled", "shared again", "enabled")                     or (a["action"] or "").startswith("would ") and a["action"] != "would skip":
                 v["delete"] += 1; v["feature_gb"] = r(v["feature_gb"] + a["feature_gb"])
             else:
                 v["skip"] += 1

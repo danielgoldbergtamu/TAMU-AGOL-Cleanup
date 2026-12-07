@@ -74,6 +74,15 @@ maintainer's workstation only, never from the cluster or the pipeline:
    `--permanent`; at most `--cap` (200) changes; `--limit 1` for the restore test. Normal-path items are made private
    in the first run and deleted by a run at least 7 days later.
 
+**Making content private, and disabling accounts** (kubernetes-config#239; decided 7 December 2026, 1A-5A). The same
+ledger and the same audit trail as a delete: `new-set --operation make-private` (every item the account owns that is
+shared with the organization or the public is made private; groups kept) or `--operation disable` (the account is
+disabled, its content made private first). Both are reversible, so neither needs a backup or the 30-day notice; current
+and protected accounts are left out. The dry run needs `--serve`; each live run needs the go-ahead in chat like a delete
+("disables" is in the hard rule); every change records the state before. `delete_ledger.py undo --set <id> --run <run id>
+--confirm <id>` shares again as recorded and enables again, and is recorded too. `delete_ledger.py list` shows every set
+and run.
+
 ## Supervisors are captured while they still can be
 
 **Before a departed person's content is removed, their supervisor is the one told to collect

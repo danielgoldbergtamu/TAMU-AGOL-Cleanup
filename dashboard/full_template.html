@@ -381,6 +381,10 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <p class="note">The newest check of this account against the Lifeboat (the audit trail, kubernetes-config#236): its
       Lifeboat account, its items in the restored years and how many are confirmed, and the groups it owns and their Lifeboat
       copies, sealed with a SHA-256 when it was recorded.</p><div id="av-lb"></div></div>
+  <div class="card" id="av-ledger-block" hidden><h3>Removal ledger</h3>
+    <p class="note">Every run of a recorded set that changed this account or its content: deleted, made private, disabled, or put back
+      by an undo, with when, the set's operation and its reason in the maintainer's words. The Removals done page has each set's
+      approval, every item and the frozen Lifeboat evidence.</p><div class="tw" id="av-ledger"></div></div>
   <div class="card" id="av-groups-block" hidden><h3 id="av-groups-h">Entra groups</h3>
     <p class="note">The Entra groups this account's person is in, from the Entra lookups the cleanup has kept: current-affiliation
       groups (the ones that make an owner current) first and marked, then the rest; below them, groups they have left, with the
@@ -1083,7 +1087,9 @@ document.addEventListener("click", e => { if (e.target?.id !== "rw-svg") return;
   const text = svgEl.outerHTML.replace(/var\(--([a-z0-9-]+)\)/g, (m, v) => css.getPropertyValue("--" + v).trim() || m);
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
   a.download = "agol-removal-workflow.svg"; a.click(); });
-/* The deletion ledger (7 December 2026, kubernetes-config#230). */
+/* The deletion ledger (7 December 2026, kubernetes-config#230): delete, make-private and disable sets (#239). */
+const OPNAME = { "delete": "delete", "make-private": "make content private", "disable": "disable accounts" };
+const DONE_WORD = { "delete": "removed", "make-private": "made private", "disable": "changed" };
 async function removedView() {
   const X = adopt(await apiData("removals_done"));
   if (!X) { $("#rd-sets").innerHTML = '<p class="note">The ledger could not be loaded.</p>'; return; }
@@ -1091,7 +1097,7 @@ async function removedView() {
   const show = set => {
     const s = X.sets.find(v => v.set_id === set), acts = X.actions[set] || [];
     $("#rd-detail").hidden = false;
-    $("#rd-h").textContent = `Set ${s.set_id}`;
+    $("#rd-h").textContent = `Set ${s.set_id} (${OPNAME[s.operation || "delete"]})`;
     $("#rd-about").innerHTML = `<b>${esc(s.reason_code)}</b>: ${esc(s.reason_text)}<br>Approved by ${esc(s.approved_by)} on ${esc(s.approved_on)}: `
       + `<q>${esc(s.approval_quote)}</q><br><span class="muted small">From ${esc(s.source_file)} (SHA-256 ${esc(s.source_sha256.slice(0, 12))}…)`
       + `${s.criteria ? `; ${esc(s.criteria)}` : ""}</span>`;
@@ -1101,17 +1107,20 @@ async function removedView() {
       table("#rd-actions", [{ h: s.kind === "items" ? "Item" : "Account", w: 1, f: a => a.target_kind === "item" ? itemLink(a.target_id, a.title) : who(a.owner) },
         ...(s.kind === "items" ? [{ h: "Owner", w: 1, f: a => who(a.owner, "", false) }, { h: "Type", k: "item_type" }] : []),
         { h: "Lifeboat", k: "lifeboat_state" }, { h: "Action", f: a => pill(a.action) }, { h: "Why", k: "message", w: 1 }, { h: "Result", k: "result" },
+        ...((s.operation || "delete") !== "delete" ? [{ h: "Before (for undo)", w: 1, f: a => { try { const b = JSON.parse(a.before_state || "null"); return !b ? "" : "access" in b
+          ? `${esc(b.access)}${b.groups && b.groups.length ? `, ${n(b.groups.length)} group${b.groups.length === 1 ? "" : "s"}` : ""}` : b.disabled ? "disabled" : "enabled"; } catch (e) { return ""; } } }] : []),
         { h: "Feature", n: 1, f: a => gb(a.feature_gb) }, { h: "File", n: 1, f: a => gb(a.file_gb) }], rows);
       $("#rd-evidence").href = `/api/v1/evidence/set/${encodeURIComponent(s.set_id)}?format=csv`;
       $("#rd-csv").onclick = () => rowsCsv(`deletion-ledger_${s.set_id}_${$("#rd-run").value}.csv`, rows.map(a => ({ ...a, reason_code: s.reason_code, reason: s.reason_text })));
     };
     $("#rd-run").onchange = draw; draw();
   };
-  table("#rd-sets", [{ h: "Set", f: s => `<a href="#removed" data-set="${esc(s.set_id)}">${esc(s.set_id)}</a>` }, { h: "Recorded", k: "created_at" },
+  table("#rd-sets", [{ h: "Set", f: s => `<a href="#removed" data-set="${esc(s.set_id)}">${esc(s.set_id)}</a>` },
+    { h: "Operation", f: s => pill(OPNAME[s.operation || "delete"]) }, { h: "Recorded", k: "created_at" },
     { h: "Reason", f: s => `<b>${esc(s.reason_code)}</b><br><span class="small">${esc(s.reason_text)}</span>`, w: 1 },
     { h: "Approved", f: s => `${esc(s.approved_by)}<br><span class="muted small">${esc(s.approved_on)}</span>` }, { h: "Kind", k: "kind" },
     { h: "Targets", n: 1, f: s => n(s.targets) }, { h: "Feature", n: 1, f: s => gb(s.feature_gb) }, { h: "File", n: 1, f: s => gb(s.file_gb) },
-    { h: "Runs", f: s => s.runs.map(r => `${esc(r.phase)}: ${n(r.delete)} ${r.phase === "live" ? "removed" : "would go"}, ${n(r.skip)} skipped`).join("<br>") || '<span class="muted">none</span>' },
+    { h: "Runs", f: s => s.runs.map(r => `${esc(r.phase)} ${esc(r.at)}: ${n(r.delete)} ${r.phase === "dry-run" ? "would change" : r.phase === "undo" ? "put back" : DONE_WORD[s.operation || "delete"]}, ${n(r.skip)} other`).join("<br>") || '<span class="muted">none</span>' },
     { h: "Live run", f: s => s.live_at ? esc(s.live_at) : '<span class="muted">not run</span>' }], X.sets);
   $("#rd-sets").onclick = e => { const a = e.target.closest("a[data-set]"); if (a) { e.preventDefault(); show(a.dataset.set); } };
 }
@@ -1820,6 +1829,12 @@ async function renderAccount(key) {
   table("#av-others", [{ h: "Account", f: ([k, o]) => who(o.user), w: 1 }, { h: "Last sign-in", f: ([k, o]) => o.last_login || '<span class="muted">never</span>' }, { h: "Login", f: ([k, o]) => o.login === "arcgis" ? "ArcGIS login" : "NetID" },
     { h: "Items", n: 1, f: ([k, o]) => n(o.items) }, { h: "Feature", n: 1, f: ([k, o]) => gb(o.feature_gb) }, { h: "Projected status", f: ([k, o]) => pill(o.projected) }], others);
   accountEvidence(a.user);
+  const L = A && A.ledger;   // what the ledger did to this account and its content (kubernetes-config#239)
+  $("#av-ledger-block").hidden = !(L && L.length);
+  if (L && L.length) table("#av-ledger", [{ h: "When", k: "at" }, { h: "Operation", f: x => pill(OPNAME[x.operation]) },
+    { h: "Run", f: x => `${esc(x.phase)}<br><span class="muted small">${esc(x.run_id)}</span>` },
+    { h: "Result", f: x => `${esc(x.result)}${x.items ? ` (${n(x.items)} item${x.items === 1 ? "" : "s"})` : ""}${x.account ? " (the account)" : ""}` },
+    { h: "Why", w: 1, f: x => `<b>${esc(x.reason_code)}</b><br><span class="small">${esc(x.reason_text)}</span><br><a class="small" href="#removed">set ${esc(x.set_id)}</a>` }], L);
   const G = A && A.entra_groups;
   $("#av-groups-block").hidden = !G;
   if (G) {

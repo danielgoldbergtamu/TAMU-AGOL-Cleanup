@@ -81,6 +81,20 @@ class Fake:
         self.log.append(("delete group", gid))
         return True
 
+    def set_access(self, item, access):
+        self.items[item["id"]]["access"] = access
+        self.log.append(("share", item["id"], access))
+
+    def disable_user(self, user):
+        self.users[user["username"]]["disabled"] = True
+        self.log.append(("disable", user["username"]))
+        return True
+
+    def enable_user(self, user):
+        self.users[user["username"]]["disabled"] = False
+        self.log.append(("enable", user["username"]))
+        return True
+
     def delete_user(self, user):
         self.log.append(("delete user", user["username"]))
         self.users.pop(user["username"])
@@ -113,7 +127,7 @@ def recheck_with(passed, complete, groups=None):
     return recheck
 
 
-def new_set(tmp, ledger, name, header, lines):
+def new_set(tmp, ledger, name, header, lines, operation="delete"):
     path = os.path.join(tmp, name)
     with open(path, "w", encoding="utf-8") as f:
         f.write("# PROPOSED test\n" + header + "\n" + "\n".join(lines) + "\n")
@@ -121,19 +135,20 @@ def new_set(tmp, ledger, name, header, lines):
     class A:
         pass
     a = A()
+    a.operation = operation
     a.db, a.csv, a.reason_code, a.reason, a.approved_by, a.approved_on, a.approval_quote = ledger, path, "test-delete", "test", "t", "2026-12-08", "q"
     sid = delete_ledger.new_set(a)
     # today's dry run, as the run requires (written directly: the test's "today" is not the machine's)
     c = delete_ledger.connect(ledger)
     delete_live.ensure_columns(c)
     c.execute(f"INSERT INTO DELETE_Action ({', '.join(delete_live.ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(delete_live.ACTION_COLUMNS))})",
-              [sid, "dry", "dry-run", "item", "x", "", "", "", 0, 0, "", "would delete", "not run (dry run)", "", NOW, "", None])
+              [sid, "dry", "dry-run", "item", "x", "", "", "", 0, 0, "", "would delete", "not run (dry run)", "", NOW, "", None, None])
     c.close()
     return sid, path
 
 
 def results(out):
-    return {(o["target_id"], o["phase"]): (o["result"], o["path"], o["message"]) for o in out}
+    return {(o["target_id"], o["phase"]): (o["result"], o.get("path"), o["message"]) for o in out}
 
 
 def main():
@@ -232,6 +247,45 @@ def main():
         raise AssertionError("not refused")
     except SystemExit as e:
         assert "not today" in str(e)
+    # make-private and disable (kubernetes-config#239): reversible, recorded with the state before, and undone
+    serve_today(TODAY)
+    fake4 = Fake({"q1": item("gone_tamu", "public", groups=["g1"]), "q2": item("gone_tamu", "org"), "q3": item("gone_tamu", "private"),
+                  "q4": item("boss", "public")},
+                 {"gone_tamu": dict(user("gone_tamu", "gone@tamu.edu"), disabled=False), "boss": user("boss", "boss@tamu.edu")})  # made-up addresses: leak-check: allow
+    sid, path = new_set(tmp, ledger, "priv.csv", "key,user", ["gone_tamu,gone_tamu", "boss,boss"], operation="make-private")
+    r = results(delete_live.run_op(sid, path, ledger, serve, sid, "make-private", agol=fake4, now=NOW, protected=no_protected, out_dir=tmp))
+    assert r[("q1", "live")][0] == "made private" and fake4.items["q1"]["access"] == "private" and fake4.items["q1"]["groups"] == ["g1"]
+    assert r[("q2", "live")][0] == "made private" and r[("q3", "live")][0] == "unchanged"
+    assert r[("boss", "live")][0] == "skipped" and "current" in r[("boss", "live")][2] and fake4.items["q4"]["access"] == "public"
+    try:   # the wrong command for the set
+        delete_live.run(sid, path, ledger, serve, sid, agol=fake4, now=NOW, protected=no_protected, out_dir=tmp, recheck=recheck_with({}, {}))
+        raise AssertionError("not refused")
+    except SystemExit as e:
+        assert "make-private" in str(e)
+    c = delete_ledger.connect(ledger)
+    run_id = c.execute("SELECT run_id FROM DELETE_Action WHERE set_id = ? AND phase = 'live' LIMIT 1", [sid]).fetchone()[0]
+    assert json.loads(c.execute("SELECT before_state FROM DELETE_Action WHERE target_id = 'q1' AND run_id = ?", [run_id]).fetchone()[0]) == {"access": "public", "groups": ["g1"]}
+    c.close()
+    fake4.items["q2"]["access"] = "org"   # shared again by someone since: the undo leaves it
+    r = results(delete_live.undo(sid, run_id, ledger, sid, agol=fake4, now=NOW, out_dir=tmp))
+    assert r[("q1", "undo")][0] == "shared again" and fake4.items["q1"]["access"] == "public"
+    assert r[("q2", "undo")][0] == "skipped"
+    r = results(delete_live.undo(sid, run_id, ledger, sid, agol=fake4, now=NOW, out_dir=tmp))
+    assert r[("q1", "undo")][2].endswith("undone already")
+
+    fake4.items["q1"]["access"] = "public"
+    sid, path = new_set(tmp, ledger, "dis.csv", "key,user", ["gone_tamu,gone_tamu"], operation="disable")
+    out = delete_live.run_op(sid, path, ledger, serve, sid, "disable", agol=fake4, now=NOW, protected=no_protected, out_dir=tmp)
+    r = results(out)
+    assert r[("gone_tamu", "live")][0] == "disabled" and fake4.users["gone_tamu"]["disabled"]
+    assert r[("q1", "live")][0] == "made private", "4A: disabling makes the content private too"
+    r = results(delete_live.undo(sid, out[0]["run_id"], ledger, sid, agol=fake4, now=NOW, out_dir=tmp))
+    assert r[("gone_tamu", "undo")][0] == "enabled" and r[("q1", "undo")][0] == "shared again" and not fake4.users["gone_tamu"]["disabled"]
+    try:
+        new_set(tmp, ledger, "dis-items.csv", "item_id,owner,lifeboat_backup", ["q1,gone_tamu,confirmed"], operation="disable")
+        raise AssertionError("not refused")
+    except SystemExit as e:
+        assert "lists accounts" in str(e)
     print("delete_live: all tests passed")
 
 
