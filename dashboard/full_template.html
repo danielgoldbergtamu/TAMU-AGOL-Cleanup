@@ -797,7 +797,7 @@ async function studentsView() {
     { h: "Items", n: 1, k: "items" }];
   const scols = [{ h: "Account", f: s => esc(s.username), w: 1 }, { h: "Classification", k: "dir_classification" },
     { h: "Major", f: s => esc([s.dir_major, s.dir_major_name].filter(Boolean).join(" ")) }, { h: "College", k: "dir_college", w: 1 },
-    { h: "Department (directory)", k: "dir_department", w: 1 }, { h: "Department (Entra)", k: "entra_department", w: 1 },
+    { h: "Department (from major)", k: "major_department", w: 1 }, { h: "Department (directory)", k: "dir_department", w: 1 }, { h: "Department (Entra)", k: "entra_department", w: 1 },
     { h: "Entra", k: "entra_status" }, { h: "Cleanup status", k: "classification" }, { h: "Items", n: 1, k: "items" }];
   const hit = (q, r) => !q || Object.values(r).join(" ").toLowerCase().includes(q)
     || ((D.names || {})[stKey(r.username)] || "").toLowerCase().includes(q);

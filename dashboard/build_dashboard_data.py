@@ -80,7 +80,29 @@ DIRECTORY_FIELDS = {
     "dir_degree_awarded": ["tamuDegreeAwarded"],
 }
 ENTRA_FIELDS = ["entra_status", "entra_department"]
-STUDENT_COLUMNS = list(DIRECTORY_FIELDS) + ENTRA_FIELDS
+# a student's department from their major (Dan, 7 December 2026, 9A: the directory gives a department for few students):
+# the reviewed major_department_map.csv, by the directory college and major code, as the site's college > department
+# > degree views place it. "(interdisciplinary)" and "(college-level)" stand as they are; low confidence is left out.
+MAJOR_FIELDS = ["major_department", "major_department_confidence"]
+STUDENT_COLUMNS = list(DIRECTORY_FIELDS) + ENTRA_FIELDS + MAJOR_FIELDS
+MAJOR_MAP = os.path.join(db.config_dir(), "major_department_map.csv")
+
+
+def major_departments():
+    """{(college, code): (department, confidence)} and {code: (department, confidence)} for codes in one college only."""
+    by_both, by_code = {}, {}
+    if not os.path.exists(MAJOR_MAP):
+        return by_both, by_code
+    seen = collections.defaultdict(set)
+    for m_ in csv.DictReader(open(MAJOR_MAP, encoding="utf-8-sig")):
+        code, dept, conf = (m_.get("code") or "").strip(), (m_.get("department") or "").strip(), (m_.get("confidence") or "").strip().lower()
+        if not code or not dept or conf not in ("high", "medium"):
+            continue
+        college = (m_.get("college") or "").strip()
+        by_both[(college, code)] = (dept, conf)
+        seen[code].add((dept, conf))
+    by_code = {c: next(iter(v)) for c, v in seen.items() if len(v) == 1}
+    return by_both, by_code
 
 STUDENT_CHANGES_VIEW = """
 CREATE OR REPLACE VIEW STUDENT_CHANGES AS
@@ -280,6 +302,13 @@ def main():
         print(f"snapshot for {as_of} already exists; not written again (use --again for an extra snapshot)")
         return
 
+    by_both, by_code = major_departments()
+
+    def major_of(d):
+        if not d or not d.get("dir_major"):
+            return "", ""
+        return by_both.get((d.get("dir_college", ""), d["dir_major"])) or by_code.get(d["dir_major"]) or ("", "")
+
     with Run(con, "snapshot") as run:
         member_rows = []
         for u, (username, role, login) in members.items():
@@ -290,6 +319,7 @@ def main():
                                 "role": role, "login_type": login, "items": po[0], "feature_gb": round(po[1], 4),
                                 "file_gb": round(po[2], 4), "delete_status": delete_status.get(u), "projected_status": projected.get(u),
                                 **directory.get(u, {k: "" for k in DIRECTORY_FIELDS}),
+                                **dict(zip(MAJOR_FIELDS, major_of(directory.get(u)))),
                                 "entra_status": ("found" if str(entra[u][1]).strip() in ("1", "True") else "not found") if u in entra else "not looked up",
                                 "entra_department": ((entra[u][3] or "") if u in entra else "").strip()})
         members_frame = pd.DataFrame(member_rows)
@@ -321,7 +351,7 @@ def main():
         day = run.run_id[:8]
         students = members_frame[members_frame["dir_classification"] != ""]
         students[["username", "dir_classification", "dir_classification_name", "dir_affiliation", "dir_major", "dir_major_name",
-                  "dir_majors", "dir_college", "dir_department", "dir_degree_awarded", "dir_status", "entra_status",
+                  "dir_majors", "dir_college", "major_department", "major_department_confidence", "dir_department", "dir_degree_awarded", "dir_status", "entra_status",
                   "entra_department", "classification", "items", "feature_gb"]].to_csv(
             os.path.join(args.out, f"students_{day}.csv"), index=False, encoding="utf-8-sig")
         changes = con.execute("SELECT * FROM STUDENT_CHANGES ORDER BY changed_by, username").df()

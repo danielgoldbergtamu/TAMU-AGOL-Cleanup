@@ -448,7 +448,7 @@ def backup(con, named):
 
 
 STUDENT_FIELDS = ["username", "dir_classification", "dir_classification_name", "dir_affiliation", "dir_major", "dir_major_name",
-                  "dir_college", "dir_department", "dir_degree_awarded", "entra_status", "entra_department", "classification",
+                  "dir_college", "major_department", "dir_department", "dir_degree_awarded", "entra_status", "entra_department", "classification",
                   "items", "feature_gb"]
 
 
@@ -471,7 +471,9 @@ def students(con, named):
     latest = days[-1]["day"] if days else None
     changes = [{k: (str(v) if k in ("changed_after", "changed_by") else v) for k, v in c.items()}
                for c in rows(con, "SELECT * EXCLUDE (run_id) FROM STUDENT_CHANGES ORDER BY changed_by DESC, username")]
-    current = rows(con, f"SELECT {', '.join(STUDENT_FIELDS)} FROM stu_days WHERE captured_on = CAST(? AS DATE) "
+    have = {r_[0] for r_ in con.execute("DESCRIBE SNAP_MemberStatus").fetchall()}   # major_department: from the 8 December 2026 run on
+    fields = [f if f in have else f"'' AS {f}" for f in STUDENT_FIELDS]
+    current = rows(con, f"SELECT {', '.join(fields)} FROM stu_days WHERE captured_on = CAST(? AS DATE) "
                         "AND COALESCE(dir_classification, '') <> '' ORDER BY dir_college, dir_major, username", [latest]) if latest else []
     for x in current:
         x["feature_gb"] = r(x["feature_gb"])
