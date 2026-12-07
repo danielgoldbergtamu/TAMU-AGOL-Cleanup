@@ -114,6 +114,9 @@ p.note.filtered { margin: 0 0 6px; }
 .listbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
 .listbar button[disabled] { opacity: .5; cursor: default; }
 th.on { color: var(--ink); }
+.selsum { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.selsum .tiles { margin: 6px 0; }
+.selsum button { font: inherit; font-size: .85rem; padding: 2px 8px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; margin-right: 6px; }
 .scopebar { display: grid; gap: 8px; margin-top: 10px; }
 .scopenote { margin: 0; padding: 8px 12px; border-left: 3px solid var(--current); background: var(--bg); }
 a.pill.fbtn { color: var(--ink-2); text-decoration: none; line-height: 1.5; }
@@ -354,6 +357,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <div class="listform" id="alist-filters"></div>
     <div class="listbar"><button type="button" id="alist-prev">&lsaquo; Previous</button><button type="button" id="alist-next">Next &rsaquo;</button>
       <span class="note" id="alist-count"></span><a class="pill fbtn" id="alist-csv" href="#">Download CSV (all that match)</a></div>
+    <div class="selsum" id="alist-sel" hidden></div>
     <div class="tw" id="alist-table"></div>
   </div>
 </section>
@@ -1268,10 +1272,37 @@ async function changes() {
    some 13,000 accounts and 150,000 items. Full edition on the site only. */
 const LISTS = {};
 const LB_LABEL = { confirmed: "backed up", failed: "backup failed", missing: "not in Lifeboat", "not checked": "not checked" };
-function serverList(id, kind, cols, filters, sort) {
+function serverList(id, kind, cols, filters, sort, opts = {}) {
   if (!SERVED || D.edition !== "full") return;
   if (LISTS[id]) return;
-  const L = LISTS[id] = { sort, desc: true, offset: 0, f: {}, seq: 0, built: false };
+  const L = LISTS[id] = { sort, desc: true, offset: 0, f: {}, seq: 0, built: false, chosen: new Map(), rows: [] };
+  // the checklist (Dan, 7 December 2026): tick accounts on any page or filter, or every one that matches; the ticks
+  // stay through paging, sorting and filtering, and the summary adds up what is ticked
+  const sel = opts.select;
+  const selSync = () => {
+    if (!sel) return;
+    const box = $(`#${id}-sel`), rows = [...L.chosen.values()];
+    box.hidden = false;
+    box.innerHTML = `<b>${n(rows.length)} selected</b>${rows.length ? sel.summary(rows) : ' <span class="muted">Tick accounts below, or select every one that matches the filters.</span>'}
+      <div><button type="button" data-a="all">Select all ${n(L.total || 0)} that match</button><button type="button" data-a="clear"${rows.length ? "" : " disabled"}>Clear selection</button>`
+      + `<button type="button" data-a="csv"${rows.length ? "" : " disabled"}>Download CSV of selected</button></div>`;
+    box.querySelector('[data-a="clear"]').onclick = () => { L.chosen.clear(); selSync(); ticks(); };
+    box.querySelector('[data-a="csv"]').onclick = () => rowsCsv(`agol-${kind}-selected_${new Date().toISOString().slice(0, 10)}.csv`, [...L.chosen.values()]);
+    box.querySelector('[data-a="all"]').onclick = async () => {
+      if ((L.total || 0) > 20000 && !confirm(`Select all ${n(L.total)}?`)) return;
+      const res = await fetch(`/api/v1/list/${kind}?${query(false)}&format=all`, { credentials: "same-origin" }).catch(() => null);
+      if (!res || !res.ok) return;
+      for (const r of (await res.json()).rows) L.chosen.set(r[sel.key], r);
+      selSync(); ticks();
+    };
+  };
+  const ticks = () => {
+    if (!sel) return;
+    const t = $(`#${id}-table`);
+    t.querySelectorAll("input.ls-r").forEach(c => { c.checked = L.chosen.has(c.value); });
+    const all = t.querySelector("input.ls-all"), k = L.rows.filter(r => L.chosen.has(r[sel.key])).length;
+    if (all) { all.checked = k > 0 && k === L.rows.length; all.indeterminate = k > 0 && k < L.rows.length; }
+  };
   const query = (paged) => {
     const q = new URLSearchParams({ sort: L.sort, desc: L.desc });
     if (paged) q.set("offset", L.offset);
@@ -1300,14 +1331,23 @@ function serverList(id, kind, cols, filters, sort) {
       $(`#${id}-prev`).onclick = () => { L.offset = Math.max(0, L.offset - X.page); draw(); };
       $(`#${id}-next`).onclick = () => { L.offset += X.page; draw(); };
     }
+    L.total = X.total; L.rows = X.rows;
     const first = X.total ? X.offset + 1 : 0, last = X.offset + X.rows.length;
     $(`#${id}-count`).textContent = `${n(first)}–${n(last)} of ${n(X.total)}`;
     $(`#${id}-prev`).disabled = X.offset <= 0;
     $(`#${id}-next`).disabled = last >= X.total;
     $(`#${id}-csv`).href = `/api/v1/list/${kind}?${query(false)}&format=csv`;
-    $(`#${id}-table`).innerHTML = `<table><thead><tr>${cols.map((c, i) => `<th class="${c.s ? "sortable" : ""}${c.n ? " n" : ""}${c.s === L.sort ? " on" : ""}" data-i="${i}"${c.s ? ' title="Sort by this column"' : ""}>${c.h}${c.s === L.sort ? (L.desc ? " ▼" : " ▲") : ""}</th>`).join("")}</tr></thead><tbody>${
-      X.rows.map(r => `<tr>${cols.map(c => `<td class="${c.n ? "n" : ""}${c.w ? " wtext" : ""}">${c.f(r)}</td>`).join("")}</tr>`).join("")
-      || `<tr><td colspan="${cols.length}" class="muted">Nothing matches these filters.</td></tr>`}</tbody></table>`;
+    const tick = r => sel ? `<td><input type="checkbox" class="ls-r" value="${esc(r[sel.key])}" aria-label="Select ${esc(r[sel.key])}"></td>` : "";
+    $(`#${id}-table`).innerHTML = `<table><thead><tr>${sel ? '<th><input type="checkbox" class="ls-all" title="Select every account on this page" aria-label="Select every account on this page"></th>' : ""}${cols.map((c, i) => `<th class="${c.s ? "sortable" : ""}${c.n ? " n" : ""}${c.s === L.sort ? " on" : ""}" data-i="${i}"${c.s ? ' title="Sort by this column"' : ""}>${c.h}${c.s === L.sort ? (L.desc ? " ▼" : " ▲") : ""}</th>`).join("")}</tr></thead><tbody>${
+      X.rows.map(r => `<tr>${tick(r)}${cols.map(c => `<td class="${c.n ? "n" : ""}${c.w ? " wtext" : ""}">${c.f(r)}</td>`).join("")}</tr>`).join("")
+      || `<tr><td colspan="${cols.length + (sel ? 1 : 0)}" class="muted">Nothing matches these filters.</td></tr>`}</tbody></table>`;
+    if (sel) {
+      const t = $(`#${id}-table`), byKey = new Map(X.rows.map(r => [r[sel.key], r]));
+      t.querySelectorAll("input.ls-r").forEach(c => c.onchange = () => { c.checked ? L.chosen.set(c.value, byKey.get(c.value)) : L.chosen.delete(c.value); selSync(); ticks(); });
+      const all = t.querySelector("input.ls-all");
+      all.onchange = () => { for (const r of X.rows) all.checked ? L.chosen.set(r[sel.key], r) : L.chosen.delete(r[sel.key]); selSync(); ticks(); };
+      ticks(); selSync();
+    }
     $(`#${id}-table`).querySelectorAll("th.sortable").forEach(th => th.onclick = () => {
       const c = cols[+th.dataset.i];
       if (c.s === L.sort) L.desc = !L.desc; else { L.sort = c.s; L.desc = !!c.d; }   // numbers and dates: largest or newest first
@@ -1344,7 +1384,15 @@ function accountList() {
     { k: "projected", label: "Projected" }, { k: "signin", label: "Last sign-in", show: v => /^\d{4}$/.test(v) ? `in ${v}` : v },
     { k: "role", label: "Role" }, { k: "login", label: "Login" }, { k: "owns", label: "Owns content" },
     { k: "lifeboat", label: "Lifeboat backup" },
-  ], "feature_gb");
+  ], "feature_gb", { select: { key: "key", summary: rows => {
+    const sum = k => rows.reduce((a, r) => a + (+r[k] || 0), 0);
+    const ready = rows.filter(r => r.lb_items > 0 && r.lb_backed === r.lb_items).length, empty = rows.filter(r => !r.lb_items).length;
+    return `<div class="tiles">${[["Accounts", n(rows.length), `${n(ready)} with every item backed up, ${n(empty)} with no items`],
+      ["Items", n(sum("lb_items")), `${n(sum("lb_backed"))} backed up, ${n(sum("lb_not_ready"))} not ready`],
+      ["Feature storage", gb(sum("feature_gb")), `${gb(sum("lb_backed_gb"))} of it backed up`], ["File storage", gb(sum("file_gb")), ""],
+      ["Groups owned", n(sum("groups_owned")), ""]]
+      .map(([l, v, nn]) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("")}</div>`;
+  } } });
 }
 function itemList() {
   serverList("ilist", "items", [

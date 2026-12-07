@@ -272,7 +272,7 @@ def list_data(request: Request, kind: str, format: str = "json", sort: str = "fe
         raise HTTPException(status_code=404)
     import csv
     import io
-    as_csv = format == "csv"
+    as_csv = format in ("csv", "all")   # all: every matching row as JSON, for "select all that match"
     cur = serving_db()
     try:
         if kind == "accounts":
@@ -285,6 +285,8 @@ def list_data(request: Request, kind: str, format: str = "json", sort: str = "fe
         cur.close()
     if data is None:
         raise HTTPException(status_code=404)
+    if format == "all":
+        return JSONResponse({"total": data["total"], "rows": data["rows"]}, headers={"Cache-Control": "no-store"})
     if as_csv:
         out = io.StringIO()
         if data["rows"]:
