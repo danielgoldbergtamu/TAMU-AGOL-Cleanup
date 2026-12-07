@@ -88,7 +88,9 @@ def entra_lookup(run):
 
 # what each table's rows are told apart by: a row the database already has is never written again or replaced
 LIFEBOAT_KEYS = {"LIFEBOAT_Check": ["run_id", "item_id"], "AGOL_Group": ["run_id", "group_id"], "LIFEBOAT_Runs": ["run_id"],
-                 "LIFEBOAT_RestoredYears": ["exported_at", "year"]}
+                 "LIFEBOAT_RestoredYears": ["exported_at", "year"],
+                 # the deletion ledger (tools/delete_ledger.py, 7 December 2026), handed over with the check's results
+                 "DELETE_Set": ["set_id"], "DELETE_Action": ["set_id", "run_id", "target_id"]}
 
 
 def lifeboat_results(run):

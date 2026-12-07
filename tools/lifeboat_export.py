@@ -32,7 +32,8 @@ import duckdb
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
 
-TABLES = ["LIFEBOAT_Check", "AGOL_Group", "LIFEBOAT_Runs"]
+TABLES = ["LIFEBOAT_Check", "AGOL_Group", "LIFEBOAT_Runs",
+          "DELETE_Set", "DELETE_Action"]   # the deletion ledger (tools/delete_ledger.py, 7 December 2026)
 
 
 def restored_years(path):
@@ -63,7 +64,9 @@ def main(argv=None):
         con.execute(f"ATTACH '{args.db}' AS src (READ_ONLY)")
         for t in TABLES:
             if con.execute("SELECT COUNT(*) FROM duckdb_tables() WHERE database_name = 'src' AND table_name = ?", [t]).fetchone()[0]:
-                only = " WHERE run_id = '" + args.run_id.replace("'", "''") + "'" if args.run_id else ""
+                has_run = con.execute("SELECT COUNT(*) FROM duckdb_columns() WHERE database_name = 'src' AND table_name = ? "
+                                      "AND column_name = 'run_id'", [t]).fetchone()[0]
+                only = " WHERE run_id = '" + args.run_id.replace("'", "''") + "'" if args.run_id and has_run else ""
                 con.execute(f"CREATE TABLE {db.q(t)} AS SELECT * FROM src.{db.q(t)}{only}")
         con.execute("CREATE TABLE LIFEBOAT_RestoredYears (year INTEGER, restored_on VARCHAR, said_by VARCHAR, exported_at TIMESTAMP)")
         now = datetime.datetime.now()

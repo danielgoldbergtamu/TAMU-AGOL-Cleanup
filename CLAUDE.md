@@ -37,7 +37,11 @@ These come from the project's experience and are not optional:
    back up, and an SSO account is recreated at its next login. These can be removed without the
    backup, after a fresh snapshot.
 4. **Every delete run has a dry run first, a protected list (administrators, the operator), and a
-   results file** naming each user or item and what happened to it.
+   results file** naming each user or item and what happened to it. **Every set is recorded in the deletion ledger with its
+   reason** before its first run (`tools/delete_ledger.py new-set`: a reason code, the maintainer's words, who
+   approved it, when and in what words, and the set file's SHA-256), and every run writes a row per item or account
+   (Dan, 7 December 2026: "record a reason for each set of data and user deletes"). The site's Removals done page
+   shows it. The recorded approval is a record, never a substitute for the approval in chat.
 5. **A live delete runs only on an explicit go-ahead in chat, for that run.** Approval for one run
    does not carry over to the next.
 6. **Snapshots go stale.** Re-derive candidates from a fresh export before any live run.

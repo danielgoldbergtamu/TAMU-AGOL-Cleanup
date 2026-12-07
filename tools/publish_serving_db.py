@@ -31,7 +31,9 @@ TABLES = ["SNAP_MemberStatus", "SNAP_UnitUsage", "SNAP_RemovalSummary", "RUNS",
           # the account pages, written by dashboard/build_full_dashboard.py
           "DASH_Account", "DASH_AccountItems", "DASH_Names", "DASH_ArcgisLogins", "DASH_PersonOf", "DASH_GroupList", "DASH_ViewData", "DASH_Scope", "DASH_Item", "DASH_Contact",
           # the Lifeboat check's results, for the backup review page (pipeline_daily.lifeboat_results)
-          "LIFEBOAT_Check", "AGOL_Group", "LIFEBOAT_Runs", "LIFEBOAT_RestoredYears"]
+          "LIFEBOAT_Check", "AGOL_Group", "LIFEBOAT_Runs", "LIFEBOAT_RestoredYears",
+          # the deletion ledger: why each set was removed, and what happened to each item (7 December 2026)
+          "DELETE_Set", "DELETE_Action"]
 NEWEST = ["OrganizationMembers_", "OrganizationItems_"]
 
 

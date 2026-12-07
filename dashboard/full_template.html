@@ -159,7 +159,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
 <nav aria-label="Sections">
   <a href="#overview">Overview</a><a href="#removals">Proposed removals</a><a href="#backup">Backup check</a><a href="#students">Students</a><a href="#process">How removal works</a><a href="#review">Review</a><a href="#units">Colleges and departments</a>
   <a href="#items">Largest layers</a><a href="#users">Largest owners</a>
-  <a href="#content">Content</a><a href="#accounts">Accounts</a><a href="#people">Multi-Account Holders</a><a href="#quality">Data quality</a><a href="#runs">Runs</a><a href="#changes">Changes</a>
+  <a href="#content">Content</a><a href="#accounts">Accounts</a><a href="#people">Multi-Account Holders</a><a href="#quality">Data quality</a><a href="#runs">Runs</a><a href="#removed">Removals done</a><a href="#changes">Changes</a>
 </nav>
 
 <section class="panel stack" id="unitview" hidden aria-live="polite">
@@ -403,6 +403,17 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     (account_owners.csv in the private repository). Each counts fully: the account is its owner's, kept while the owner is
     current. A link stays until its row is removed.</p><div class="tw" id="linkstable"></div></div>
 </section>
+<section class="panel stack" id="removed">
+  <div class="card"><h2>Removals done</h2>
+    <p class="lede">The deletion ledger: every set of items or accounts put up for deletion, why, who approved it and in what words,
+      and what each run of it did, or would do in a dry run, to each one. Sets are recorded with the delete tool
+      (tools/delete_ledger.py); nothing is deleted from this page.</p></div>
+  <div class="card"><h3>Sets</h3><div class="tw" id="rd-sets"></div></div>
+  <div class="card" id="rd-detail" hidden><h3 id="rd-h"></h3><p class="note" id="rd-about"></p>
+    <div class="selbar"><label>Run <select id="rd-run"></select></label><button type="button" id="rd-csv">Download CSV of this run</button></div>
+    <div class="tw" id="rd-actions"></div></div>
+</section>
+
 <section class="panel stack" id="runs">
   <div class="card"><h2>Runs</h2><p class="lede">The most recent pipeline runs recorded in the database.</p></div>
   <div class="card"><div class="tw" id="runtable"></div></div>
@@ -857,7 +868,38 @@ document.addEventListener("click", e => { if (e.target?.id !== "rw-svg") return;
   const text = svgEl.outerHTML.replace(/var\(--([a-z0-9-]+)\)/g, (m, v) => css.getPropertyValue("--" + v).trim() || m);
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
   a.download = "agol-removal-workflow.svg"; a.click(); });
-const REDRAW = { overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), backup: () => backupView(), students: () => studentsView() };
+/* The deletion ledger (7 December 2026, kubernetes-config#230). */
+async function removedView() {
+  const X = adopt(await apiData("removals_done"));
+  if (!X) { $("#rd-sets").innerHTML = '<p class="note">The ledger could not be loaded.</p>'; return; }
+  if (!X.sets.length) { $("#rd-sets").innerHTML = '<p class="note">No set has been recorded yet.</p>'; return; }
+  const show = set => {
+    const s = X.sets.find(v => v.set_id === set), acts = X.actions[set] || [];
+    $("#rd-detail").hidden = false;
+    $("#rd-h").textContent = `Set ${s.set_id}`;
+    $("#rd-about").innerHTML = `<b>${esc(s.reason_code)}</b>: ${esc(s.reason_text)}<br>Approved by ${esc(s.approved_by)} on ${esc(s.approved_on)}: `
+      + `<q>${esc(s.approval_quote)}</q><br><span class="muted small">From ${esc(s.source_file)} (SHA-256 ${esc(s.source_sha256.slice(0, 12))}…)`
+      + `${s.criteria ? `; ${esc(s.criteria)}` : ""}</span>`;
+    $("#rd-run").innerHTML = s.runs.map(r => `<option value="${esc(r.run_id)}">${esc(r.phase)} ${esc(r.at)}</option>`).join("");
+    const draw = () => {
+      const rows = acts.filter(a => a.run_id === $("#rd-run").value);
+      table("#rd-actions", [{ h: s.kind === "items" ? "Item" : "Account", w: 1, f: a => a.target_kind === "item" ? itemLink(a.target_id, a.title) : who(a.owner) },
+        ...(s.kind === "items" ? [{ h: "Owner", w: 1, f: a => who(a.owner, "", false) }, { h: "Type", k: "item_type" }] : []),
+        { h: "Lifeboat", k: "lifeboat_state" }, { h: "Action", f: a => pill(a.action) }, { h: "Why", k: "message", w: 1 }, { h: "Result", k: "result" },
+        { h: "Feature", n: 1, f: a => gb(a.feature_gb) }, { h: "File", n: 1, f: a => gb(a.file_gb) }], rows);
+      $("#rd-csv").onclick = () => rowsCsv(`deletion-ledger_${s.set_id}_${$("#rd-run").value}.csv`, rows.map(a => ({ ...a, reason_code: s.reason_code, reason: s.reason_text })));
+    };
+    $("#rd-run").onchange = draw; draw();
+  };
+  table("#rd-sets", [{ h: "Set", f: s => `<a href="#removed" data-set="${esc(s.set_id)}">${esc(s.set_id)}</a>` }, { h: "Recorded", k: "created_at" },
+    { h: "Reason", f: s => `<b>${esc(s.reason_code)}</b><br><span class="small">${esc(s.reason_text)}</span>`, w: 1 },
+    { h: "Approved", f: s => `${esc(s.approved_by)}<br><span class="muted small">${esc(s.approved_on)}</span>` }, { h: "Kind", k: "kind" },
+    { h: "Targets", n: 1, f: s => n(s.targets) }, { h: "Feature", n: 1, f: s => gb(s.feature_gb) }, { h: "File", n: 1, f: s => gb(s.file_gb) },
+    { h: "Runs", f: s => s.runs.map(r => `${esc(r.phase)}: ${n(r.delete)} ${r.phase === "live" ? "removed" : "would go"}, ${n(r.skip)} skipped`).join("<br>") || '<span class="muted">none</span>' },
+    { h: "Live run", f: s => s.live_at ? esc(s.live_at) : '<span class="muted">not run</span>' }], X.sets);
+  $("#rd-sets").onclick = e => { const a = e.target.closest("a[data-set]"); if (a) { e.preventDefault(); show(a.dataset.set); } };
+}
+const REDRAW = { removed: () => removedView(), overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   if (h.startsWith("chg:") && D.edition === "full") {

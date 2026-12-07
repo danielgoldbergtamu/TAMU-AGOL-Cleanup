@@ -653,5 +653,33 @@ def item_list(con, named, q="", item_type="", owner_status="", viewed="", share=
     return out
 
 
-VIEWS = {"students": students, "base": base, "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
+def removals_done(con, named):
+    """The deletion ledger (full edition only; kubernetes-config#230): every recorded set with its reason and approval,
+    and each run of it (dry or live) with what was done, or would be, to each item or account."""
+    if not named:
+        return None
+    if not has(con, "DELETE_Set"):
+        return {"edition": "full", "sets": [], "actions": {}}
+    sets = rows(con, """SELECT s.*, (SELECT MAX(acted_at) FROM DELETE_Action a WHERE a.set_id = s.set_id AND a.phase = 'live') AS live_at
+                        FROM DELETE_Set s ORDER BY created_at DESC""")
+    acts = rows(con, "SELECT *, acted_at AS at FROM DELETE_Action ORDER BY acted_at DESC, target_id") if has(con, "DELETE_Action") else []
+    by_set = {}
+    for a in acts:
+        a.pop("acted_at", None); a["feature_gb"], a["file_gb"], a["at"] = r(a["feature_gb"]), r(a["file_gb"]), str(a["at"])[:16]
+        by_set.setdefault(a["set_id"], []).append(a)
+    for s_ in sets:
+        s_["created_at"], s_["live_at"] = str(s_["created_at"])[:16], str(s_["live_at"] or "")[:16]
+        runs = {}
+        for a in by_set.get(s_["set_id"], []):
+            v = runs.setdefault(a["run_id"], {"run_id": a["run_id"], "phase": a["phase"], "at": a["at"], "delete": 0, "skip": 0, "feature_gb": 0.0})
+            if a["action"] in ("would delete", "deleted", "made private", "account removed"):
+                v["delete"] += 1; v["feature_gb"] = r(v["feature_gb"] + a["feature_gb"])
+            else:
+                v["skip"] += 1
+        s_["runs"] = sorted(runs.values(), key=lambda v: v["at"], reverse=True)
+    return {"edition": "full", "sets": sets, "actions": by_set,
+            **lookups(con, [a["owner"] for a in acts] + [a["target_id"] for a in acts])}
+
+
+VIEWS = {"removals_done": removals_done, "students": students, "base": base, "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
 KEYED_VIEWS = {"account": account, "group": group, "scope": scope}   # /api/v1/<view>/<key>
