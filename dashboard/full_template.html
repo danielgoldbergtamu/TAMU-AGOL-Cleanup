@@ -963,10 +963,15 @@ function batchView() {
 async function accountEvidence(user) {
   const block = $("#av-lb-block"); block.hidden = true;
   const res = await fetch(`/api/v1/evidence/account/${encodeURIComponent(user)}`, { credentials: "same-origin" }).catch(() => null);
-  if (!res || !res.ok) return;
+  block.hidden = false;
+  if (!res || !res.ok) {   // shown, not hidden: a missing card read as a missing feature (7 December 2026)
+    $("#av-lb").innerHTML = '<p><b>Not verified yet.</b> No check of this account against the Lifeboat has been recorded. The Lifeboat sweep '
+      + 'checks accounts that are not current in removal order (longest since last sign-in first), 25 at a time; each batch reaches this '
+      + 'site with the next daily run (06:30) or a dashboards rebuild. Until then, nothing of this account can be deleted.</p>';
+    return;
+  }
   const X = await res.json(), E = X.evidence || {};
   const link = (u, t) => u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>` : '<span class="muted">none</span>';
-  block.hidden = false;
   $("#av-lb").innerHTML = `<dl><dt>Verified</dt><dd>${esc(X.verified_at)} (check version ${esc(E.check_version)}, code ${esc(E.code)}, run ${esc(X.run_id)})</dd>
     <dt>Complete</dt><dd>${X.complete ? '<span class="bk-ok">yes</span>: every item confirmed and every group it owns is in the Lifeboat' : '<b class="bk-bad">no</b>'}</dd>
     <dt>Accounts</dt><dd>${link(X.agol_profile_url, "ArcGIS Online profile")} &middot; ${X.lifeboat_account_exists ? link(X.lifeboat_profile_url, "Lifeboat profile") : "no Lifeboat account"}</dd>
