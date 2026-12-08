@@ -398,7 +398,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
       whether the Entra account is enabled, with the lookups that first and last saw each value (kubernetes-config#252). Earlier
       values are kept, so a change such as a title becoming "Retired", or going blank, shows here. Recorded from the lookup of
       7 December 2026 onward; not used to decide anything yet.</p><div class="tw" id="av-jobdetails"></div></div>
-  <div class="card"><h3 id="av-items-h">Items</h3><p class="note">Select an item's title to open it in ArcGIS Online (sign-in needed); "details" and "audit trail" open its backup check on this site. Tick items to add them to the delete batch.</p>
+  <div class="card"><h3 id="av-items-h">Items</h3><p class="note">Select an item's title to open it in ArcGIS Online (sign-in needed); "backup check" opens its backup check on this site: the tests, then the evidence (the audit trail). Tick items to add them to the delete batch.</p>
     <div class="selsum" id="av-sel"></div><div class="tw" id="av-items"></div></div>
 </section>
 <section class="panel stack" id="changeview" hidden aria-live="polite">
@@ -1056,7 +1056,7 @@ function backupDetail(id, single) {
   return loaded;
 }
 const bkLinks = (id, checked) => !checked && ["", "unchecked"].includes(lbState(id)) ? '<span class="muted small">not checked yet</span>'
-  : `<a href="#bk:${encodeURIComponent(id)}">details</a> &middot; <a href="#bk:${encodeURIComponent(id)}:ev">audit trail</a>`;
+  : `<a href="#bk:${encodeURIComponent(id)}">backup check</a>`;   // one link: the tests, then the evidence below them (1A, 7 December 2026)
 /* An item's backup details from anywhere on the site (Dan, 7 December 2026: links from an account's items "to the
    content details page in our own site, and a link straight to the audit details"): #bk:<item id>, or #bk:<item id>:ev
    for its evidence. */
