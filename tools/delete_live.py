@@ -261,15 +261,16 @@ class ArcGIS:
         return bool(user["_obj"].delete())
 
 
-def lifeboat_recheck(owners, ledger_db, items=None):
+def lifeboat_recheck(owners, ledger_db, items=None, layer_checks=True):
     """Checks again (tools/lifeboat_check.py --recheck): every item, in every year, of these owners, with their account
-    checks; and, separately, just these items. Returns the run ids."""
+    checks; and, separately, just these items. layer_checks=False skips feature services' layer structure, counts and
+    first features (--no-layer-checks). Returns the run ids."""
     import lifeboat_check
-    runs = []
+    runs, extra = [], ([] if layer_checks else ["--no-layer-checks"])
     if owners:
-        runs.append(lifeboat_check.main(["--owners", ",".join(owners), "--recheck", "--db", ledger_db])[0])
+        runs.append(lifeboat_check.main(["--owners", ",".join(owners), "--recheck", "--db", ledger_db] + extra)[0])
     if items:
-        runs.append(lifeboat_check.main(["--items", ",".join(items), "--recheck", "--db", ledger_db])[0])
+        runs.append(lifeboat_check.main(["--items", ",".join(items), "--recheck", "--db", ledger_db] + extra)[0])
     return runs
 
 
@@ -350,8 +351,10 @@ OVERRIDABLE = ("notice", "week", "current-owner")   # 1A, kubernetes-config#241;
 
 
 def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat_recheck, now=None, cap=DEFAULT_CAP,
-        limit=None, permanent=False, protected=None, out_dir=None, overrides=()):
-    """Runs a delete set. Returns the result rows. agol: an ArcGIS (or a fake); None signs in as the maintainer."""
+        limit=None, permanent=False, protected=None, out_dir=None, overrides=(), layer_checks=True):
+    """Runs a delete set. Returns the result rows. agol: an ArcGIS (or a fake); None signs in as the maintainer.
+    layer_checks=False: the Lifeboat recheck skips feature services' layer checks (Dan, 8 December 2026: ancient
+    accounts whose layers cannot have changed since the sweep checked them in full)."""
     from delete_ledger import connect
     now = now or datetime.datetime.now()
     today = now.date()
@@ -392,7 +395,10 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
     whole = [a["name"] for k, a in accounts.items() if a["name"] and (kind == "accounts" or facts.account(k).get("classification") == NOT_IN_ENTRA)]
     just = [i for k, a in accounts.items() if a["name"] not in whole for i in a["items"]]
     print(f"checking the Lifeboat again: {len(whole)} whole accounts, {len(just)} items ...")
-    lb_runs = recheck(whole, ledger_db, items=just)
+    if not layer_checks:
+        print("LAYER CHECKS OFF for this run's Lifeboat recheck: feature services' structure, counts and first features are "
+              "not compared (recorded in each item's evidence)")
+    lb_runs = recheck(whole, ledger_db, items=just, **({} if layer_checks else {"layer_checks": False}))
     lb_runs = [lb_runs] if isinstance(lb_runs, str) else list(lb_runs)
     with duckdb.connect(ledger_db, read_only=True) as lc:
         has = lambda t: lc.execute("SELECT 1 FROM information_schema.tables WHERE table_name = ?", [t]).fetchone()

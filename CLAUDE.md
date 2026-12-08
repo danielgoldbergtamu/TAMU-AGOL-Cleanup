@@ -68,6 +68,11 @@ These come from the project's experience and are not optional:
    `delete_live` holds its owner.
    Tie it to its owner to resolve it.
 
+   **`live --no-layer-checks`** (Dan, 8 December 2026): the Lifeboat recheck before the delete skips feature
+   services' layer structure, counts and first features, for ancient accounts whose layers cannot have changed since
+   the sweep checked them in full. Every other test still runs ("unchanged" among them); the check is recorded under
+   the negative check version and says "layer checks OFF" in each item's evidence. Off by default.
+
    Every other account goes private first and waits the week. The dry run, protected list, ledger record and the
    approval in chat for each run (rules 4 and 5) apply to this path too.
 3. **Empty accounts are the exception.** An account with no items and no groups has nothing to

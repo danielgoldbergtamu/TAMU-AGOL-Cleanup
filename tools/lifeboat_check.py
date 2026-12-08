@@ -87,7 +87,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
-CHECK_VERSION = 11   # 11: full evidence on every check, passed or not (7 Dec 2026, kubernetes-config#236); 10: owner substituted (7 Dec 2026; only items that failed the owner test are checked again); 9: group members a note, group owner required; 8: the Lifeboat list read past 10,000 items (7 Dec 2026). Raise when a test changes, so every item is checked again
+FULL_CHECK_VERSION = 11   # 11: full evidence on every check, passed or not (7 Dec 2026, kubernetes-config#236); 10: owner substituted (7 Dec 2026; only items that failed the owner test are checked again); 9: group members a note, group owner required; 8: the Lifeboat list read past 10,000 items (7 Dec 2026). Raise when a test changes, so every item is checked again
+CHECK_VERSION = FULL_CHECK_VERSION   # this run's: negative with --no-layer-checks (main)
 TESTS = ["found", "type", "owner", "sharing", "groups", "structure", "counts", "files", "dependencies", "usable", "unchanged"]
 FILE_TYPES = {"PDF", "Shapefile", "File Geodatabase", "CSV", "Microsoft Excel", "Microsoft Word", "Microsoft Powerpoint",
               "Image", "KML", "GeoJson", "Service Definition", "Mobile Map Package", "Map Package", "Layer Package",
@@ -103,6 +104,13 @@ BINARY_TYPES = {"Native Application Installer", "Native Application", "Native Ap
                 "Deep Learning Package", "Insights Workbook Package", "Geoprocessing Sample", "Basemap Package", "SQLite Geodatabase",
                 "AppBuilder Extension", "Operations Dashboard Add In", "Add In", "Mobile Application", "Mobile Scene Package"}
 DEFINITION_MAX_BYTES = 20 * 1024 * 1024
+# The layer checks of a feature service (its layers' structure, feature and attachment counts, and first features, on
+# both portals: the "structure", "counts" and "usable" tests). --no-layer-checks turns them off (Dan, 8 December 2026:
+# for the recheck just before a delete of ancient accounts whose owners cannot sign in any more, whose layers cannot
+# have changed since the sweep checked them in full). The other tests still run, "unchanged" among them (the item not
+# modified after the copy was made). Such a check is recorded with its own check version, so it is never reused as a
+# full one.
+LAYER_CHECKS = True
 AGOL_HOST = re.compile(r"https?://[^/\s\"']*arcgis\.com/[^\s\"']*", re.I)
 ITEM_ID = re.compile(r"\b[0-9a-f]{32}\b")
 SAMPLE = 5   # features compared per layer
@@ -405,7 +413,7 @@ def item_facts(item):
     text = (json.dumps(data) if isinstance(data, (dict, list)) else (data if isinstance(data, str) else "")) + " " + (item.url or "")
     f["refs"] = sorted(set(ITEM_ID.findall(text)) - {item.id})
     f["agol_urls"] = sorted(set(m.group(0) for m in AGOL_HOST.finditer(text)))[:20]
-    if item.type in ("Feature Service", "Feature Layer"):
+    if item.type in ("Feature Service", "Feature Layer") and LAYER_CHECKS:
         try:
             parts = T("layer lists", lambda: [("layer", l) for l in (item.layers or [])] + [("table", t) for t in (item.tables or [])])
             f["layers"] = [[k, T("layer structure", lambda x=x: x.properties) and layer_facts(x)] for k, x in parts]
@@ -541,6 +549,8 @@ def main(argv=None):
     ap.add_argument("--to-year", type=int, default=datetime.date.today().year)
     ap.add_argument("--db", default=os.path.join(db.SCRIPT_DIR, "data", "lifeboat-check.duckdb"))
     ap.add_argument("--recheck", action="store_true", help="check every item again, even unchanged ones")
+    ap.add_argument("--no-layer-checks", action="store_true", help="skip feature services' layer structure, counts and first "
+                                                                    "features (the recheck before deleting ancient accounts)")
     ap.add_argument("--owners", help="only these owners' items, comma-separated, checked in this order (the sweep's "
                                      "owner order, 7 December 2026)")
     ap.add_argument("--items", help="only these items, comma-separated ids, whatever their year (the restore test, "
@@ -550,6 +560,12 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=int(os.environ.get("LIFEBOAT_WORKERS") or 8),
                     help="items checked at a time, each worker with its own sign-ins (kubernetes-config#256)")
     args = ap.parse_args(argv)
+    global LAYER_CHECKS, CHECK_VERSION
+    LAYER_CHECKS = not args.no_layer_checks
+    # a check without the layer checks is recorded under the negative version: never reused as (or by) a full check
+    CHECK_VERSION = FULL_CHECK_VERSION if LAYER_CHECKS else -FULL_CHECK_VERSION
+    if not LAYER_CHECKS:
+        print("LAYER CHECKS OFF: feature services' structure, counts and first features are not compared this run")
     owners = [o.strip() for o in (args.owners or "").split(",") if o.strip()]
     only_items = [i.strip().lower() for i in (args.items or "").split(",") if i.strip()]
     if only_items and owners:
@@ -733,6 +749,7 @@ def main(argv=None):
 
     def evidence(a, af, lb, lf, tests, detail, warns):
         e = {"checked_at": datetime.datetime.now().isoformat(timespec="seconds"), "check_version": CHECK_VERSION, "code": code,
+             "layer_checks": "on" if LAYER_CHECKS else "OFF (--no-layer-checks)",
              "read_only_accounts": accounts, "tests": tests, "failures": detail, "warnings": warns,
              "agol": {"id": a.id, "url": item_url(agol_base, a.id), "title": a.title, "type": a.type, "owner": a.owner,
                       "created": str(ms_date(a.created)), "modified": str(ms_date(a.modified)), "size": af.get("size"),

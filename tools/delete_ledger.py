@@ -300,7 +300,7 @@ def live(args):
             raise SystemExit("Not confirmed. Nothing was changed.")
     if op == "delete":
         delete_live.run(args.set, args.csv, args.db, args.serve, args.confirm, cap=args.cap, limit=args.limit, permanent=args.permanent,
-                        overrides=overrides)
+                        overrides=overrides, layer_checks=not args.no_layer_checks)
     else:
         delete_live.run_op(args.set, args.csv, args.db, args.serve, args.confirm, op, cap=args.cap, limit=args.limit, read_all=args.all_items)
 
@@ -386,6 +386,9 @@ def main(argv=None):
     l_.add_argument("--cap", type=int, default=200, help="most changes (made private, deleted) in this run")
     l_.add_argument("--limit", type=int, help="only the first N rows of the set (the restore test: 1)")
     l_.add_argument("--permanent", action="store_true", help="delete permanently instead of to the recycle bin")
+    l_.add_argument("--no-layer-checks", action="store_true",
+                    help="the Lifeboat recheck skips feature services' layer structure, counts and first features (ancient "
+                         "accounts whose layers cannot have changed since the sweep checked them; recorded in the evidence)")
     l_.add_argument("--all-items", action="store_true", help="make-private or disable: read every item each account owns from ArcGIS "
                                                             "Online, not only those the newest item report shows shared")
     l_.add_argument("--override", help="for this run only, comma-separated: notice (the 30-day notice), week (delete at once, "

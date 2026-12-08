@@ -54,6 +54,28 @@ def main():
         f = Fake(typ, size)
         c.item_facts(f)
         assert f.got is read, (typ, size)
+    # --no-layer-checks: a feature service's layers are not read, so structure, counts and usable are not tested
+    class FS(Fake):
+        layers_read = False
+        @property
+        def layers(self):
+            FS.layers_read = True
+            return []
+        tables = []
+    c.LAYER_CHECKS = False
+    f = FS("Feature Service", 1000)
+    facts = c.item_facts(f)
+    assert "layers" not in facts and not FS.layers_read
+    c.LAYER_CHECKS = True
+    c.item_facts(FS("Feature Service", 1000))
+    assert FS.layers_read
+    assert c.FULL_CHECK_VERSION > 0   # main() records a check without layer checks under -FULL_CHECK_VERSION
+
+    # the delete run passes it to its recheck only when asked
+    from tools import delete_live
+    import inspect
+    assert inspect.signature(delete_live.lifeboat_recheck).parameters["layer_checks"].default is True
+    assert inspect.signature(delete_live.run).parameters["layer_checks"].default is True
     print("lifeboat budget: all tests passed")
 
 
