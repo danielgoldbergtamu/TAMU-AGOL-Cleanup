@@ -1192,14 +1192,17 @@ async function removedView(open) {
       Object.values(per));
     // copyable restore commands (Dan, 7 December 2026: "for the whole batch and per individual file ... The only options
     // should be where it should go - owner, me, or user"); for items deleted and not yet restored with a passed check
-    $("#rd-restore").hidden = !canRestore.length;
+    // always shown on a set's page: hidden when nothing was left, it could not be found (Dan, 7 December 2026)
+    $("#rd-restore").hidden = s.kind !== "items" || (s.operation || "delete") !== "delete";
+    $("#rd-copy-all").disabled = !canRestore.length;
     const toArg = () => $("#rd-to").value === "user" ? `user:${$("#rd-user").value.trim() || "ACCOUNT"}` : $("#rd-to").value;
     const cmd = which => `cd "C:\\TAMU\\TAMU-AGOL-Cleanup-duckdb"; & "$env:LOCALAPPDATA\\ESRI\\conda\\envs\\arcgispro-py3-clone-1\\python.exe" tools\\delete_ledger.py restore --set ${set} ${which} --confirm ${set} --to ${toArg()}`;
     const copy = (text, btn) => navigator.clipboard.writeText(text).then(() => { const w = btn.textContent; btn.textContent = "Copied"; setTimeout(() => btn.textContent = w, 1500); });
-    const redraw = () => { $("#rd-user").hidden = $("#rd-to").value !== "user"; $("#rd-cmd-all").textContent = cmd("--all");
-      $("#rd-left").textContent = `${n(canRestore.length)} item${canRestore.length === 1 ? "" : "s"} not restored yet`; };
+    const redraw = () => { $("#rd-user").hidden = $("#rd-to").value !== "user"; $("#rd-cmd-all").textContent = cmd("--all"); $("#rd-cmd-all").hidden = !canRestore.length;
+      $("#rd-left").textContent = canRestore.length ? `${n(canRestore.length)} item${canRestore.length === 1 ? "" : "s"} not restored yet`
+        : "nothing left to restore: every item this set deleted has a restored copy that passed its checks"; };
     $("#rd-to").onchange = $("#rd-user").oninput = redraw; redraw();
-    $("#rd-copy-all").onclick = e => { if ($("#rd-to").value === "user" && !$("#rd-user").value.trim()) return alert("Type the account first."); copy(cmd("--all"), e.target); };
+    $("#rd-copy-all").onclick = e => { if (!canRestore.length) return; if ($("#rd-to").value === "user" && !$("#rd-user").value.trim()) return alert("Type the account first."); copy(cmd("--all"), e.target); };
     $("#rd-targets").onclick = e => { const id = e.target?.dataset?.restore; if (!id) return;
       if ($("#rd-to").value === "user" && !$("#rd-user").value.trim()) return alert("Type the account first."); copy(cmd(`--item ${id}`), e.target); };
     // every run stacked, oldest first, in place of a drop-down that showed one at a time (Dan, 7 December 2026: "show the
