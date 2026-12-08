@@ -1,4 +1,4 @@
-"""The item types the dependency map reads (tools/dependency_map.py), apart so the site can import them without
+"""The item types the item dependencies read (tools/item_dependencies.py), apart so the site can import them without
 the job's libraries."""
 # A Survey123 Form is not read for its definition: its data is the form's zip file; its links are registered ones (RELATED_TYPES).
 DEFINITION_TYPES = {"Web Map", "Web Scene", "Web Mapping Application", "Dashboard", "StoryMap", "Story Map", "Web Experience",

@@ -1,5 +1,5 @@
-"""Tests of the org-wide dependency map (tools/dependency_map.py) and the delete gate reading it (kubernetes-config#279).
-Made-up ids and example.com addresses; nothing signs in. Run: python tests/test_dependency_map.py"""
+"""Tests of the org-wide item dependencies (tools/item_dependencies.py) and the delete gate reading it (kubernetes-config#279).
+Made-up ids and example.com addresses; nothing signs in. Run: python tests/test_item_dependencies.py"""
 import os
 import sys
 import tempfile
@@ -14,7 +14,7 @@ A, B, C, M = "a" * 32, "b" * 32, "c" * 32, "d" * 32
 
 
 def main():
-    import dependency_map as dm
+    import item_dependencies as dm
 
     # addresses: case, http, trailing slash and layer number do not matter
     svc = "https://services.example.com/x/arcgis/rest/services/Roads/FeatureServer"   # leak-check: allow
@@ -38,7 +38,7 @@ def main():
     t = datetime.datetime(2026, 12, 9, 5, 0, tzinfo=tz).timestamp()
     assert datetime.datetime.fromtimestamp(dm.stop_time(t, 0, "06:15")[0], tz).hour == 6
 
-    # the delete gate: a current owner's map that uses a layer only by its address is seen through the map
+    # the delete gate: a current owner's web map that uses a layer only by its address is seen through the item dependencies
     tmp = tempfile.mkdtemp()
     serve = os.path.join(tmp, "serve.duckdb")
     con = duckdb.connect(serve)
@@ -56,7 +56,7 @@ def main():
     assert facts.used_by.get(C) == [M], facts.used_by
     why = delete_live.current_dependents([C], {}, facts)
     assert why and M in why[0], why
-    print("dependency map: all tests passed")
+    print("item dependencies: all tests passed")
 
 
 if __name__ == "__main__":

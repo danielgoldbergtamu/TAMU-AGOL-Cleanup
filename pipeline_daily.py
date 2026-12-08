@@ -11,7 +11,7 @@ Steps, each its own process (DuckDB has one writer at a time; each step opens th
                        it is run on a workstation: python TAMU_AGOL_EntraID.py ... --no-history, and the .csv and
                        .people.csv it writes are copied to the inbox.)
   3. catalog           the newest AGOL reports, the directory (MQS) lookup, history (TAMU_AGOL_Catalog.py)
-  3b. dependencies     what every item depends on, org-wide, for the delete gate (tools/dependency_map.py): only new
+  3b. dependencies     what every item depends on, org-wide, for the delete gate (tools/item_dependencies.py): only new
                        and changed items, at most AGOL_DEPS_MINUTES (default 90) a run; the first full build (about 10
                        hours) spreads over about a week, maps and apps first (kubernetes-config#279)
   4. delete status     a DRY RUN only: projected statuses, nothing saved (TAMU_AGOL_DeleteStatus.py --dry-run)
@@ -30,8 +30,8 @@ Usage:
     python pipeline_daily.py [--skip-groups] [--members-csv F --items-csv F] [--mqs-csv F]   (files: for tests)
     python pipeline_daily.py --dashboards-only    only steps 7 and 8, from what the database already holds (and
                                                   the Lifeboat inbox)
-    python pipeline_daily.py --dependencies-only [--minutes N]   only the dependency map (step 3b) and step 8, at
-                                                  any time, until done (stops before 06:30) (kubernetes-config 18-dependency-map.ps1)
+    python pipeline_daily.py --dependencies-only [--minutes N]   only the item dependencies (step 3b) and step 8, at
+                                                  any time, until done (stops before 06:30) (kubernetes-config 18-item-dependencies.ps1)
     python pipeline_daily.py --handover-only      only the hand-over and step 8: the Lifeboat inbox and the deletion
                                                   ledger taken in, then published (seconds, not minutes;
                                                   kubernetes-config#259). The site reads those tables live, so the
@@ -201,7 +201,7 @@ def main():
     parser.add_argument("--handover-only", action="store_true",
                         help="only take in the Lifeboat and ledger hand-over and publish (no dashboards, no ArcGIS Online)")
     parser.add_argument("--dependencies-only", action="store_true",
-                        help="only the dependency map (new and changed items) and publish, at any time (Dan, 8 December 2026)")
+                        help="only the item dependencies (new and changed items) and publish, at any time (Dan, 8 December 2026)")
     parser.add_argument("--minutes", type=float, help="with --dependencies-only: a time cap (default: none, until done; it "
                         "always stops starting new items at 06:15, before the 06:30 daily run)")
     args = parser.parse_args()
@@ -233,7 +233,7 @@ def main():
                 catalog += ["--mqs-csv", args.mqs_csv]
             step("catalog", catalog, run)
             # what every item depends on (kubernetes-config#279): only new and changed items, capped per run
-            step("dependencies", ["tools/dependency_map.py", "--max-minutes", os.environ.get("AGOL_DEPS_MINUTES") or "90"], run)
+            step("dependencies", ["tools/item_dependencies.py", "--max-minutes", os.environ.get("AGOL_DEPS_MINUTES") or "90"], run)
 
             step("deletestatus", ["TAMU_AGOL_DeleteStatus.py", "--dry-run"], run)
             changes = os.path.join(run.dir, "deletestatus-dryrun", "DeleteStatus_changes.csv")
@@ -295,15 +295,15 @@ def rebuild_dashboards():
 
 
 def dependencies_only(minutes=None):
-    """--dependencies-only: the dependency map (tools/dependency_map.py, new and changed items) and publish, started by
-    hand whenever the maintainer wants (18-dependency-map.ps1), not only in the 06:30 run. Read-only in ArcGIS Online."""
+    """--dependencies-only: the item dependencies (tools/item_dependencies.py, new and changed items) and publish, started by
+    hand whenever the maintainer wants (18-item-dependencies.ps1), not only in the 06:30 run. Read-only in ArcGIS Online."""
     try:
         with Run(None, "dependencies") as run:
             os.environ["AGOL_RUN_ID"] = run.run_id
             step("read-only-check", ["tools/check_read_only.py"], run)
-            # no cap: the whole map (Dan, 8 December 2026: "We need to run the whole thing so why would we put a limit?");
+            # no cap: every item (Dan, 8 December 2026: "We need to run the whole thing so why would we put a limit?");
             # only out of the way of the 06:30 run, which needs the same database. Saved every 200 items, so nothing is lost.
-            step("dependencies", ["tools/dependency_map.py", "--max-minutes", str(minutes or 0), "--stop-before", "06:15"], run)
+            step("dependencies", ["tools/item_dependencies.py", "--max-minutes", str(minutes or 0), "--stop-before", "06:15"], run)
             step("publish-db", ["tools/publish_serving_db.py"], run)
     finally:
         publish_final()

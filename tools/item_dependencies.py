@@ -21,7 +21,7 @@ Tables (main database; published to the site's copy):
   AGOL_ItemDeps      item_id, depends_on, via ("id" | "address" | "related"), read_at
   AGOL_ItemDepsRead  item_id, item_type, modified, read_at, status ("ok" | "error: ..." | "skipped: ..."), links
 
-Usage: python tools/dependency_map.py [--max-minutes 60] [--limit N]
+Usage: python tools/item_dependencies.py [--max-minutes 60] [--limit N]
 """
 import argparse
 import datetime
@@ -64,11 +64,11 @@ def links_of(text, own_id, catalog, by_url):
 
 
 _local = threading.local()
-LIVE_NAME = "dependency-map-live.json"   # beside the site's database, so the site shows a run as it goes (Dan, 8 Dec 2026)
+LIVE_NAME = "item-dependencies-live.json"   # beside the site's database, so the site shows a run as it goes (Dan, 8 Dec 2026)
 
 
 def live(**state):
-    """Where this run is, for the site's Dependency map page (written at the start, every 200 items and at the end)."""
+    """Where this run is, for the site's Item dependencies page (written at the start, every 200 items and at the end)."""
     try:
         path = os.environ.get("AGOL_DEPS_LIVE") or os.path.join(db.output_dir(), LIVE_NAME)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -143,7 +143,7 @@ def stop_time(now, max_minutes=0, stop_before=None, tz="America/Chicago"):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--max-minutes", type=float, default=90, help="stop starting new items after this long (saved as it goes); "
-                    "0: no time cap, read until every new and changed item is mapped")
+                    "0: no time cap, read until every new and changed item is read")
     ap.add_argument("--stop-before", metavar="HH:MM", help="stop starting new items at this time of day (America/Chicago), "
                     "so a hand run is out of the way of the 06:30 daily run, which needs the database")
     ap.add_argument("--limit", type=int, help="read at most this many items (tests)")
@@ -234,7 +234,7 @@ def main(argv=None):
     live(state="finished" if n >= len(todo) else f"paused ({why_stop})", read=n, errors=errors, links=total_links, mapped=have,
          finished=datetime.datetime.now().astimezone().isoformat(timespec="seconds"), **base)
     print(f"read {n} items this time ({errors} errors, {total_links} links) in {(time.time() - t0) / 60:.1f} min; "
-          f"mapped {have} of {eligible} ({100 * have / max(1, eligible):.1f}%)"
+          f"read {have} of {eligible} ({100 * have / max(1, eligible):.1f}%)"
           + ("; the rest next run" if n < len(todo) else ""), flush=True)
     con.close()
 

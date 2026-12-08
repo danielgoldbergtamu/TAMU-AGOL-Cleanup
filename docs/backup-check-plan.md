@@ -120,7 +120,7 @@ items that use it in ArcGIS Online and whether those are backed up or kept.
 ## Storage (decided 8 November 2026)
 
 The check keeps its own database on the maintainer's workstation (`data/lifeboat-check.duckdb`, never committed):
-the Lifeboat inventories, the dependency map and every check result, kept as history (the newest counts). Each
+the Lifeboat inventories, the item dependencies and every check result, kept as history (the newest counts). Each
 result records what it was based on (the ArcGIS Online item's and the Lifeboat item's modified times, and the
 check's version), and an item is checked again only when one of them changes. The ArcGIS Online side comes from the
 daily job's inventory. After a check, the per-item results are exported and handed to the cluster through an inbox,
@@ -164,7 +164,7 @@ time or by owner. For each layer it shows:
 
 Also weighed, as warnings (decided 8 November 2026):
 
-- use a dependency map cannot see: public layers that may be embedded or called by URL elsewhere, and edits to
+- use the item dependencies cannot see: public layers that may be embedded or called by URL elsewhere, and edits to
   the data by other people (the data's last edit date, not the item's). **Last viewed and view counts are not
   used**: nearly every layer is read daily by bots, so they say nothing about use;
 - field and mobile use: Survey123 forms, Field Maps and offline areas, QuickCapture and Workforce projects, sync

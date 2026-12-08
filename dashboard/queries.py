@@ -880,8 +880,8 @@ def sweep(con, named):
 
 
 def dependencies(con, named):
-    """The org-wide dependency map's progress (tools/dependency_map.py; Dan, 8 December 2026: "view the progress of the
-    dependency map"): how much of each item type is mapped, the links found by kind, the runs, and the latest errors."""
+    """The org-wide item dependencies' progress (tools/item_dependencies.py; Dan, 8 December 2026: "view the progress of
+    the dependency map", renamed 6A/7A): how much of each item type is read, the links found by kind, the runs, and the latest errors."""
     if not named:
         return None
     import sys as _s, os as _o

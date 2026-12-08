@@ -399,17 +399,20 @@ def sweep_live(request: Request):
     return JSONResponse({**b, "age_minutes": round(age, 1), "stalled": stalled}, headers={"Cache-Control": "no-store"})
 
 
-DEPS_LIVE = "dependency-map-live.json"   # written by tools/dependency_map.py beside the site's database
+DEPS_LIVE = "item-dependencies-live.json"   # written by tools/item_dependencies.py beside the site's database
+DEPS_LIVE_OLD = "dependency-map-live.json"   # its name before the rename of 8 December 2026 (a run on an older image)
 
 
 @app.get("/api/deps-live")
 def deps_live(request: Request):
-    """Where the dependency map's run is right now (Dan, 8 December 2026), and whether a running one has gone quiet
+    """Where the item dependencies' run is right now (Dan, 8 December 2026), and whether a running one has gone quiet
     (no word for 10 minutes: it writes every 200 items)."""
     require_user(request)
     import datetime as dt
-    path = os.path.join(OUTPUT_DIR, DEPS_LIVE)
-    if not os.path.exists(path):
+    # the newer of the two names: a run started on an image from before the rename writes the old one
+    paths = [p_ for p_ in (os.path.join(OUTPUT_DIR, DEPS_LIVE), os.path.join(OUTPUT_DIR, DEPS_LIVE_OLD)) if os.path.exists(p_)]
+    path = max(paths, key=os.path.getmtime) if paths else None
+    if not path:
         return JSONResponse({"state": None}, headers={"Cache-Control": "no-store"})
     try:
         b = json.load(open(path, encoding="utf-8"))

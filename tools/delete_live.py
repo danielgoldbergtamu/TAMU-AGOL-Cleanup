@@ -88,7 +88,7 @@ class Facts:
                 self.item_groups[iid] = json.loads(gids) if gids else []
                 for d in (json.loads(detail or "{}").get("depends_on") or []):
                     self.used_by.setdefault(d, []).append(iid)
-        # the org-wide dependency map (tools/dependency_map.py, kubernetes-config#279): every item, not only those the
+        # the org-wide item dependencies (tools/item_dependencies.py, kubernetes-config#279): every item, not only those the
         # sweep reached with a Lifeboat copy, and links by service address and registered relationships too
         if "AGOL_ItemDeps" in tabs:
             for iid, d in con.execute("SELECT DISTINCT item_id, depends_on FROM AGOL_ItemDeps").fetchall():

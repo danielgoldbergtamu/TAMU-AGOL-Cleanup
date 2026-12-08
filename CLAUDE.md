@@ -55,8 +55,8 @@ These come from the project's experience and are not optional:
    - **fully backed up**: the Lifeboat account check is complete (every item confirmed, every group it owns in the
      Lifeboat), rerun just before the live run;
    - **nobody current depends on it**: no item of a current owner uses its items, and none of its items is shared to
-     a group with a current member. Uses come from the org-wide dependency map (`AGOL_ItemDeps`,
-     `tools/dependency_map.py`, a daily step since 8 December 2026: ids, service addresses and registered relations
+     a group with a current member. Uses come from the org-wide item dependencies (`AGOL_ItemDeps`,
+     `tools/item_dependencies.py`, a daily step since 8 December 2026: ids, service addresses and registered relations
      of every item) as well as the sweep (kubernetes-config#279). Until its first full build is done (about a week),
      Dan checks each set has no address outside TAMU (his 1B of 8 December 2026).
 
@@ -68,9 +68,9 @@ These come from the project's experience and are not optional:
    `delete_live` holds its owner.
    Tie it to its owner to resolve it.
 
-   **The dependency map** (`tools/dependency_map.py`): a daily step, or started by hand at any time with
-   kubernetes-config `18-dependency-map.ps1 [-Minutes N]` (`pipeline_daily.py --dependencies-only`); its progress is
-   live on the site under Dependency map > Progress (`dependency-map-live.json`, `AGOL_ItemDepsRuns`), which also has
+   **The item dependencies** (`tools/item_dependencies.py`): a daily step, or started by hand at any time with
+   kubernetes-config `18-item-dependencies.ps1 [-Minutes N]` (`pipeline_daily.py --dependencies-only`); its progress is
+   live on the site under Item dependencies > Progress (`item-dependencies-live.json`, `AGOL_ItemDepsRuns`), which also has
    the start command with a Copy button. A hand run has **no time cap** (Dan, 8 December 2026: "We need to run the
    whole thing so why would we put a limit?"); it only stops starting new items at 06:15 Chicago time
    (`--stop-before 06:15`), out of the way of the 06:30 daily run, which needs the same database. Work is saved
@@ -283,8 +283,8 @@ Dan, 8 December 2026: *"We must not use geography related words for things that 
 is a GIS organization: "map", "layer", "location", "region", "zone", "boundary" and the like mean ArcGIS things
 here. Use them only for those (a web map, a feature layer). For anything else, in chat, on the site, in issues and
 in code comments, use a plain word: the item dependencies (not "the dependency map"), a list, an index, a lookup,
-a table, an overview. Old names already in files, tables and commands are being renamed (kubernetes-config issue
-on the renaming); until then, call them by what they do, not by "map".
+a table, an overview. The dependency feature was renamed on 8 December 2026 (Dan, 6A, 7A): "Item dependencies" on the site,
+`tools/item_dependencies.py`, `18-item-dependencies.ps1`; the tables keep their names (`AGOL_ItemDeps*`).
 
 ## Git
 

@@ -388,7 +388,7 @@ def main():
 
     snap["rgroup"] = snap.apply(removal_group, axis=1)
     items = items.join(snap.set_index("key")["rgroup"], on="key")
-    # College > department > degree. A student's sub_unit is a major code; the map places it under a department.
+    # College > department > degree. A student's sub_unit is a major code; the lookup places it under a department.
     by_unit_code, by_code, degree_names, unconfirmed = {}, {}, {}, {}
     if os.path.exists(MAJOR_MAP):
         for m_ in csv.DictReader(open(MAJOR_MAP, encoding="utf-8-sig")):

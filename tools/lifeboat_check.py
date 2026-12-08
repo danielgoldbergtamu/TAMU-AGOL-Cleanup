@@ -21,7 +21,7 @@ For each ArcGIS Online item created in the chosen years, it checks the Lifeboat 
   usable       feature services: the first features (by object id) read from the copy equal the original's
   unchanged    the original was not modified after the copy was made
 Each item also gets warnings for the review page: public, delete protection, content status, sync, and use by
-field or survey apps (kinds of use a dependency map cannot see).
+field or survey apps (kinds of use the item dependencies cannot see).
 
 Results go to their own database (default data/lifeboat-check.duckdb, never committed):
   LIFEBOAT_Items     the Lifeboat's item list, one row per item per run
