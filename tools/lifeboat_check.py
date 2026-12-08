@@ -759,6 +759,29 @@ def main(argv=None):
         if p and same_version and all(p[k] == v for k, v in basis.items() if k != "check_version"):
             return "reused", p, None
         t0 = time.perf_counter()
+        running[a.id] = (a, lb, basis, t0)
+        try:
+            return check_fresh(a, lb, basis, t0)
+        finally:
+            running.pop(a.id, None)
+
+    def stalled_row(a, lb, basis, t0):
+        """The row for an item still being checked when the run stalled: failed, "did not finish", so the restarted sweep
+        reuses it (skips it) until the item or its copy changes, instead of hanging on it again (8 December 2026: the sweep
+        hung twice on the same batch, owners 451-475)."""
+        tests = {k: None for k in TESTS}
+        detail = {"error": f"the check did not finish in {STALL_SECONDS // 60} minutes (the run stalled on it); skipped until the item changes"}
+        ev_text, ev_sha = sealed({"checked_at": datetime.datetime.now().isoformat(timespec="seconds"), "check_version": CHECK_VERSION,
+                                  "code": code, "tests": tests, "failures": detail})
+        return {"run_id": run_id, "checked_at": datetime.datetime.now(), "item_id": a.id, "title": a.title, "item_type": a.type,
+                "item_owner": a.owner, "created": ms_date(a.created), "modified": ms_date(a.modified), "backup_year": ms_date(a.created).year,
+                "lifeboat_item_id": lb["id"] if lb else "", "lifeboat_created": ms_date(lb.get("created")) if lb else None,
+                "access": None, "group_ids": "[]", **basis, "lifeboat_owner": lb.get("owner") if lb else None, "owner_substituted": False,
+                **tests, "passed": False, "failed_tests": "did not finish", "warnings": "", "detail": json.dumps(detail),
+                "seconds": round(time.perf_counter() - t0, 2), "agol_url": item_url(agol_base, a.id),
+                "lifeboat_url": item_url(lb_base, lb["id"]) if lb else None, "evidence": ev_text, "evidence_sha256": ev_sha}
+
+    def check_fresh(a, lb, basis, t0):
         af = {"access": None, "groups": []}
         try:
             agw = worker_gis()[0]
@@ -788,6 +811,7 @@ def main(argv=None):
                "evidence": ev_text, "evidence_sha256": ev_sha}
         return "checked", row, ok
 
+    running = {}   # item id -> (item, its Lifeboat record, basis, start): the checks under way, for a stall
     print(f"  checking with {args.workers} workers")
     futures = [pool(args.workers).submit(check_one, a) for a in agol_items]
     here = {"state": "checking", "batch": args.batch, "queue_size": args.queue_size, "items": len(agol_items)}
@@ -802,6 +826,17 @@ def main(argv=None):
                       "Every thread's stack follows; exiting so the sweep restarts.", flush=True)
                 faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
                 sys.stderr.flush()
+                stuck = list(running.values())
+                try:   # record what it was stuck on, so the restart skips those items instead of hanging on them again
+                    if stuck and dblock.acquire(timeout=60):
+                        frame = pd.DataFrame([stalled_row(*x) for x in stuck])
+                        for k in TESTS + ["passed"]:
+                            frame[k] = frame[k].astype("object")
+                        db.write(con, "LIFEBOAT_Check", frame, mode="append", types=types)
+                        con.close()
+                    print(f"  recorded as not finished, skipped until they change: {', '.join(x[0].id + ' (' + str(x[0].type) + ')' for x in stuck)}", flush=True)
+                except Exception as e:
+                    print(f"  could not record the stuck items: {e}", flush=True)
                 os._exit(75)
             for fut in done:
                 n += 1
