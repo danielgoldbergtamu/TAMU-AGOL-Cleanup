@@ -78,6 +78,9 @@ def with_postgres():
     # a read-only user, as the site's agol_site (21-postgres.cluster.yaml: member of pg_read_all_data)
     admin.execute("DROP ROLE IF EXISTS test_site")
     admin.execute("CREATE ROLE test_site LOGIN PASSWORD 'test-only' IN ROLE pg_read_all_data")
+    # before any run has reported (no table yet): no report, and the site does not stop asking Postgres for a minute
+    agol_pg._read_conn[0], agol_pg._read_failed_at[0] = None, 0.0
+    assert agol_pg.latest("item-dependencies") is None and agol_pg._read_failed_at[0] == 0.0
 
     heard, stop = [], threading.Event()
     site_env = {**os.environ, "PGUSER": "test_site", "PGPASSWORD": "test-only"}

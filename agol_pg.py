@@ -111,7 +111,9 @@ def latest(job):
                     _read_conn[0] = connect("agol site")
                 row = _read_conn[0].execute("SELECT body FROM live_progress WHERE job = %s", (job,)).fetchone()
                 return row[0] if row else None
-            except Exception:
+            except Exception as e:
+                if type(e).__name__ == "UndefinedTable":   # no run has reported yet: not a failure, nothing to wait out
+                    return None
                 try:
                     _read_conn[0].close()
                 except Exception:
