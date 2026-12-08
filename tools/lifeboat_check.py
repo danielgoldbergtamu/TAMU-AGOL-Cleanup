@@ -103,6 +103,17 @@ SKIP_FIELDS = {"globalid", "created_date", "last_edited_date", "creationdate", "
 SYSTEM_FIELDS = {"globalid", "shape__area", "shape__length"}
 
 
+# An item may take this long to read (both portals); after it, every further request for it is refused at once and the
+# item is recorded as failed, "too slow to check" (#277, Dan 1A, 8 December 2026). The slowest normal item measured took
+# 155 s; one map service took 1,443 s.
+ITEM_BUDGET_SECONDS = 180
+_budget = threading.local()
+
+
+class TooSlow(Exception):
+    pass
+
+
 class Timer:
     """Seconds spent in each step, for the run's summary (8 November 2026, Dan asked what takes the time)."""
     def __init__(self):
@@ -110,6 +121,10 @@ class Timer:
         self.lock = threading.Lock()
 
     def __call__(self, step, fn, *a, **k):
+        deadline = getattr(_budget, "deadline", None)
+        if deadline is not None and time.perf_counter() > deadline:
+            _budget.hit = True
+            raise TooSlow(f"over the {ITEM_BUDGET_SECONDS} s an item may take; not read: {step}")
         t = time.perf_counter()
         try:
             return fn(*a, **k)
@@ -147,8 +162,10 @@ def lifeboat_gis():
 REQUEST_TIMEOUT = 60   # seconds per request: an item whose service never answers is recorded as failed, not waited on
 # No item finishing for this long means the workers are stuck past every request timeout (the sweep sat 10 hours on
 # owners 451-475 on 7-8 December 2026, all workers stuck before the first item finished). The process then prints
-# every thread's stack and exits, so the sweep's pod restarts and carries on (unchanged items are reused).
-STALL_SECONDS = 20 * 60
+# every thread's stack, records the items under way as "did not finish" and exits, so the sweep's pod restarts and
+# carries on (unchanged items are reused). 5 minutes (Dan, 8 December 2026, 2A; 20 at first): a normal batch finishes
+# several items a second, and the per-item budget stops a slow item at 3 minutes.
+STALL_SECONDS = 5 * 60
 HEARTBEAT_SECONDS = 30
 _beat_at = [0.0]
 
@@ -783,7 +800,19 @@ def main(argv=None):
 
     def check_fresh(a, lb, basis, t0):
         af = {"access": None, "groups": []}
+        _budget.deadline, _budget.hit = time.perf_counter() + ITEM_BUDGET_SECONDS, False
         try:
+            if lb is None:
+                # No copy in the Lifeboat: the only result is "not found", so nothing more is read (#277: a quarter of all
+                # items, read in full before). The facts come from the search record.
+                rec = getattr(a, "_rec", None) or {}
+                af = {"type": a.type, "owner": a.owner, "size": rec.get("size"), "created": a.created, "modified": a.modified,
+                      "keywords": rec.get("typeKeywords") or [], "protected": bool(rec.get("protected")),
+                      "content_status": rec.get("contentStatus") or "",
+                      "access": {"shared": "private"}.get(rec.get("access") or "private", rec.get("access") or "private"),
+                      "groups": [], "refs": [], "agol_urls": [], "not_read": "no copy in the Lifeboat"}
+                tests, detail, warns = compare(af, None, a_groups, lb_group, lb_by_key, lb_items, lb_user, ours)
+                return finish(a, lb, basis, t0, af, None, tests, detail, warns)
             agw = worker_gis()[0]
             rec = getattr(a, "_rec", None)
             af = item_facts(as_item(agw, rec) if rec else agw.content.get(a.id))   # on this worker's own connection
@@ -793,6 +822,13 @@ def main(argv=None):
             tests, detail, warns = compare(af, lf, a_groups, lb_group, lb_by_key, lb_items, lb_user, ours)
         except Exception as e:
             tests, detail, warns, lf = {k: None for k in TESTS}, {"error": str(e)[:500]}, [], None
+        finally:
+            _budget.deadline = None
+        if _budget.hit:
+            detail["error"] = f"too slow to check: over the {ITEM_BUDGET_SECONDS} s an item may take (the rest was not read)"
+        return finish(a, lb, basis, t0, af, lf, tests, detail, warns)
+
+    def finish(a, lb, basis, t0, af, lf, tests, detail, warns):
         applicable = [v for v in tests.values() if v is not None]
         ok = bool(applicable) and all(applicable) and "error" not in detail
         try:
@@ -805,7 +841,7 @@ def main(argv=None):
                "item_owner": a.owner, "created": ms_date(a.created), "modified": ms_date(a.modified), "backup_year": ms_date(a.created).year,
                "lifeboat_item_id": lb["id"] if lb else "", "lifeboat_created": ms_date(lb.get("created")) if lb else None,
                "access": af["access"], "group_ids": json.dumps(af["groups"]), **basis,
-               "lifeboat_owner": lb.get("owner") if lb else None, "owner_substituted": "owner_substituted" in detail, **tests, "passed": ok, "failed_tests": ", ".join(k for k, v in tests.items() if v is False),
+               "lifeboat_owner": lb.get("owner") if lb else None, "owner_substituted": "owner_substituted" in detail, **tests, "passed": ok, "failed_tests": ", ".join(k for k, v in tests.items() if v is False) or ("too slow" if "too slow" in str(detail.get("error", "")) else ""),
                "warnings": "; ".join(warns), "detail": json.dumps(detail, default=str), "seconds": round(time.perf_counter() - t0, 2),
                "agol_url": item_url(agol_base, a.id), "lifeboat_url": item_url(lb_base, lb["id"]) if lb else None,
                "evidence": ev_text, "evidence_sha256": ev_sha}
@@ -815,11 +851,21 @@ def main(argv=None):
     print(f"  checking with {args.workers} workers")
     futures = [pool(args.workers).submit(check_one, a) for a in agol_items]
     here = {"state": "checking", "batch": args.batch, "queue_size": args.queue_size, "items": len(agol_items)}
-    beat(force=True, done=0, **here)
+    beat(force=True, done=0, running=[], quiet_seconds=0, **here)
     try:
-        pending, n = set(futures), 0
+        pending, n, last_done = set(futures), 0, time.time()
+
+        def under_way():
+            now_ = time.perf_counter()
+            return sorted(({"id": x[0].id, "type": x[0].type, "title": (x[0].title or "")[:80], "owner": x[0].owner,
+                            "seconds": round(now_ - x[3])} for x in list(running.values())), key=lambda r: -r["seconds"])
         while pending:
-            done, pending = wait(pending, timeout=STALL_SECONDS, return_when=FIRST_COMPLETED)
+            done, pending = wait(pending, timeout=HEARTBEAT_SECONDS, return_when=FIRST_COMPLETED)
+            if done:
+                last_done = time.time()
+            beat(done=n, running=under_way(), quiet_seconds=round(time.time() - last_done), **here)
+            if not done and time.time() - last_done < STALL_SECONDS:
+                continue
             if not done:
                 import faulthandler
                 print(f"  STALLED: no item finished in {STALL_SECONDS // 60} minutes ({n} of {len(agol_items)} done). "
@@ -854,7 +900,6 @@ def main(argv=None):
                     results[row["item_id"]] = (row["item_owner"], ok, bool(row["owner_substituted"]))
                     checked += 1
                     passed += ok
-                beat(done=n, **here)
                 if n % 10 == 0:
                     print(f"  {n} of {len(agol_items)} ({checked} checked, {reused} unchanged)", flush=True)
     except BaseException:

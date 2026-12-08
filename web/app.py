@@ -373,7 +373,7 @@ async def status(request: Request):
 
 
 SWEEP_LIVE = "lifeboat-sweep-live.json"   # written by the Lifeboat sweep on this volume (tools/lifeboat_check.beat)
-SWEEP_STALL_MINUTES = {"checking": 30, "reading": 45}   # no word for longer than this: stalled (a planned wait: 30 past its end)
+SWEEP_STALL_MINUTES = {"checking": 7, "reading": 45}   # no word for longer than this: stalled (a planned wait: 30 past its end)
 
 
 @app.get("/api/sweep-live")
@@ -392,7 +392,8 @@ def sweep_live(request: Request):
         if b.get("state") == "waiting" and b.get("until"):
             stalled = (now - dt.datetime.fromisoformat(b["until"])).total_seconds() / 60 > 30
         else:
-            stalled = age > SWEEP_STALL_MINUTES.get(b.get("state"), 30)
+            # checking: no heartbeat (written every 30 s) for 7 minutes, or no item finished for 5 (the sweep restarts then)
+            stalled = age > SWEEP_STALL_MINUTES.get(b.get("state"), 30) or (b.get("state") == "checking" and (b.get("quiet_seconds") or 0) >= 300)
     except (ValueError, KeyError, TypeError, OSError):
         return JSONResponse({"state": "unreadable", "stalled": True}, headers={"Cache-Control": "no-store"})
     return JSONResponse({**b, "age_minutes": round(age, 1), "stalled": stalled}, headers={"Cache-Control": "no-store"})

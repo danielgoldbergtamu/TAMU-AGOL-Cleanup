@@ -1332,10 +1332,13 @@ async function sweepLive() {
   const what = L.state === "checking" ? `checking ${esc(L.batch || "")}: ${n(L.done || 0)} of ${n(L.items || 0)} items`
     : L.state === "reading" ? `listing the Lifeboat and ArcGIS Online for ${esc(L.batch || "")}`
     : L.state === "waiting" ? `${esc(L.why || "waiting")} until ${when(L.until)}` : esc(L.state);
-  el.innerHTML = L.stalled
+  const R = (L.running || []).filter(r => r.seconds >= 60);
+  const slow = R.length ? `<p class="note">Under way for a minute or more (an item is stopped at 3 minutes, the run at 5 with nothing finished):</p><ul class="small">`
+      + R.map(r => `<li>${n(Math.round(r.seconds / 60))} min: <a href="#bk:${esc(r.id)}">${esc(r.title || r.id)}</a> <span class="muted">${esc(r.type || "")}, ${esc(r.owner || "")}</span></li>`).join("") + "</ul>" : "";
+  el.innerHTML = (L.stalled
     ? `<p class="sw-stalled"><b>STALLED.</b> Nothing from the sweep for ${n(Math.round(L.age_minutes || 0))} minutes (last: ${what}, ${when(L.at)}).
-       It restarts itself after 20 minutes stuck; if this stays, check the pod (kubectl -n agol-cleanup logs deploy/agol-lifeboat-sweep).</p>`
-    : `<p>Right now: ${what} <span class="muted small">(${when(L.at)}, ${n(Math.round(L.age_minutes || 0))} min ago)</span></p>`;
+       It restarts itself after 5 minutes with nothing finished; if this stays, check the pod (kubectl -n agol-cleanup logs deploy/agol-lifeboat-sweep).</p>`
+    : `<p>Right now: ${what} <span class="muted small">(${when(L.at)}, ${n(Math.round(L.age_minutes || 0))} min ago)</span></p>`) + slow;
 }
 
 async function sweepView(open) {
