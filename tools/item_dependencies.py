@@ -185,6 +185,9 @@ def main(argv=None):
             "max_minutes": args.max_minutes, "at_once": AT_ONCE}
     live(state="running", read=0, errors=0, links=0, mapped=mapped0, **base)
     batch, n, errors, total_links = [], 0, 0, 0
+    # what this run has read so far, by item type and by kind of link: the site adds them to the published figures while
+    # the run goes (Dan, 8 December 2026: "Why are none of the columns in the table being populated?")
+    by_type, by_via = {}, {}
 
     def save(results):
         if not results:
@@ -222,16 +225,24 @@ def main(argv=None):
                 n += 1
                 errors += r[3].startswith("error")
                 total_links += len(r[4])
+                c = by_type.setdefault(r[1], [0, 0, 0, 0])   # read, errors, links, too large: this run, for the site
+                c[0] += 1
+                c[1] += r[3].startswith("error")
+                c[2] += len(r[4])
+                c[3] += r[3].startswith("skipped")
+                for _, v in r[4]:
+                    by_via[v] = by_via.get(v, 0) + 1
             if len(batch) >= 200:
                 save(batch)
                 batch = []
                 print(f"  {n} of {len(todo)} read ({errors} errors, {total_links} links), {(time.time() - t0) / 60:.1f} min", flush=True)
-                live(state="running", read=n, errors=errors, links=total_links, mapped=mapped0 + n - errors, **base)
+                live(state="running", read=n, errors=errors, links=total_links, mapped=mapped0 + n - errors, by_type=by_type,
+                     by_via=by_via, **base)
     save(batch)
     have = con.execute("SELECT COUNT(*) FROM AGOL_ItemDepsRead WHERE status NOT LIKE 'error%'").fetchone()[0]
     con.execute("INSERT INTO AGOL_ItemDepsRuns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [started, datetime.datetime.now(), n, errors, total_links, len(todo), have, eligible, args.max_minutes, AT_ONCE])
-    live(state="finished" if n >= len(todo) else f"paused ({why_stop})", read=n, errors=errors, links=total_links, mapped=have,
+    live(state="finished" if n >= len(todo) else f"paused ({why_stop})", read=n, errors=errors, links=total_links, mapped=have, by_type=by_type, by_via=by_via,
          finished=datetime.datetime.now().astimezone().isoformat(timespec="seconds"), **base)
     print(f"read {n} items this time ({errors} errors, {total_links} links) in {(time.time() - t0) / 60:.1f} min; "
           f"read {have} of {eligible} ({100 * have / max(1, eligible):.1f}%)"

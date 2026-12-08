@@ -1384,13 +1384,28 @@ async function depsLive() {
     + '<p class="muted small">Updates every 15 seconds while this page is open; the run reports every 200 items.</p>';
   const X = DEPS_X;
   if (!X) return;
-  const T = X.by_type || [], items = T.reduce((a, t) => a + t.items, 0), mapped = T.reduce((a, t) => a + t.mapped, 0),
-        links = (X.via || []).reduce((a, v) => a + v.links, 0), errs = T.reduce((a, t) => a + t.errors, 0);
-  const live = L && L.state === "running" && typeof L.mapped === "number" ? L.mapped : null;
-  $("#dp-tiles").innerHTML = [["Items read", n(live ?? mapped), `of ${n(items)} (${pct(live ?? mapped, items)})${live !== null ? ", live" : ""}`],
-    ["Links", n(links), "as of the newest publish"], ["Could not be read", n(errs), "read again next run"], ["Runs", n((X.runs || []).length), ""]]
+  // while a run goes (or until its results are published), its own counts by type and kind of link are added to the
+  // published ones; the run reports them every 200 items (Dan, 8 December 2026: "Why are none of the columns in the
+  // table being populated?"). An item read again (changed since) can count twice until the publish; capped at the total.
+  const pubAt = (X.runs || [])[0]?.started || "", fresh = L && L.by_type && String(L.started || "").replace("T", " ").slice(0, 16) > pubAt;
+  const LT = fresh ? L.by_type : {}, LV = fresh ? (L.by_via || {}) : {};
+  const T = (X.by_type || []).map(t => { const c = LT[t.item_type] || [0, 0, 0, 0];
+    return { ...t, mapped: Math.min(t.items, t.mapped + c[0] - c[1]), errors: t.errors + c[1], links: t.links + c[2], skipped: t.skipped + c[3] }; });
+  const via = Object.entries([...(X.via || []).map(v => [v.via, v]), ...Object.keys(LV).filter(k => !(X.via || []).some(v => v.via === k)).map(k => [k, { via: k, links: 0, items: null }])]
+    .reduce((o, [k, v]) => (o[k] = { ...v, links: v.links + (LV[k] || 0) }, o), {})).map(([, v]) => v);
+  const items = T.reduce((a, t) => a + t.items, 0), mapped = T.reduce((a, t) => a + t.mapped, 0),
+        links = via.reduce((a, v) => a + v.links, 0), errs = T.reduce((a, t) => a + t.errors, 0);
+  const note = fresh ? (L.state === "running" ? "live" : "this run, not yet published") : "as of the newest publish";
+  $("#dp-tiles").innerHTML = [["Items read", n(mapped), `of ${n(items)} (${pct(mapped, items)}), ${note}`],
+    ["Links", n(links), note], ["Could not be read", n(errs), "read again next run"], ["Runs", n((X.runs || []).length + (fresh ? 1 : 0)), fresh && L.state === "running" ? "one running now" : ""]]
     .map(([l, v, nn]) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("");
-  $("#dp-bar span").style.width = `${(100 * (live ?? mapped) / Math.max(1, items)).toFixed(1)}%`;
+  $("#dp-bar span").style.width = `${(100 * mapped / Math.max(1, items)).toFixed(1)}%`;
+  table("#dp-types", [{ h: "Item type", k: "item_type" }, { h: "What is read", k: "kind" }, { h: "Items", n: 1, f: r => n(r.items) },
+    { h: "Read", n: 1, f: r => n(r.mapped) }, { h: "Done", n: 1, f: r => r.items ? `${(100 * r.mapped / r.items).toFixed(1)}%` : "" }, { h: "Links", n: 1, f: r => n(r.links) },
+    { h: "Errors", n: 1, f: r => n(r.errors) }, { h: "Too large", n: 1, f: r => n(r.skipped) }], T.sort((p, q) => q.mapped - p.mapped || q.items - p.items));
+  const VIA = { id: "named by item id", address: "used by its service address", related: "registered by ArcGIS Online" };
+  table("#dp-via", [{ h: "Kind", f: v => esc(VIA[v.via] || v.via) }, { h: "Links", n: 1, f: v => n(v.links) },
+    { h: "Items with one", n: 1, f: v => v.items === null ? '<span class="muted">after the publish</span>' : n(v.items) }], via.sort((p, q) => q.links - p.links));
 }
 async function depsView() {
   $("#dp-cmd").textContent = DEPS_START;
@@ -1398,13 +1413,7 @@ async function depsView() {
   depsLive();
   const X = DEPS_X = await apiData("dependencies");
   if (!X) { $("#dp-tiles").innerHTML = '<p class="note">The item dependencies could not be loaded.</p>'; return; }
-  depsLive();
-  const T = X.by_type || [];
-  table("#dp-types", [{ h: "Item type", k: "item_type" }, { h: "What is read", k: "kind" }, { h: "Items", n: 1, f: r => n(r.items) },
-    { h: "Read", n: 1, f: r => n(r.mapped) }, { h: "Done", n: 1, f: r => r.items ? `${(100 * r.mapped / r.items).toFixed(1)}%` : "" }, { h: "Links", n: 1, f: r => n(r.links) },
-    { h: "Errors", n: 1, f: r => n(r.errors) }, { h: "Too large", n: 1, f: r => n(r.skipped) }], T);
-  const VIA = { id: "named by item id", address: "used by its service address", related: "registered by ArcGIS Online" };
-  table("#dp-via", [{ h: "Kind", f: v => esc(VIA[v.via] || v.via) }, { h: "Links", n: 1, f: v => n(v.links) }, { h: "Items with one", n: 1, f: v => n(v.items) }], X.via || []);
+  depsLive();   // also draws the tiles, the type table and the link kinds, live
   table("#dp-runs", [{ h: "Started", k: "started" }, { h: "Finished", k: "finished" }, { h: "Read", n: 1, f: r => n(r.read) }, { h: "Of", n: 1, f: r => n(r.todo) },
     { h: "Errors", n: 1, f: r => n(r.errors) }, { h: "Links", n: 1, f: r => n(r.links) }, { h: "Read after", n: 1, f: r => `${n(r.mapped)} of ${n(r.eligible)}` },
     { h: "At once", n: 1, f: r => n(r.at_once) }], X.runs || []);
