@@ -917,11 +917,23 @@ def sweep_items(con, named, key):
     for x in items:
         x["created"], x["checked_at"] = str(x["created"] or ""), (x["checked_at"] or "")[:16]
         x["owner_last_login"] = login.get((x["owner"] or "").lower(), "")
+    # each item's size from the newest item report (Dan, 7 December 2026: "sizes next to each owner's various types of
+    # items so I can sort by those columns"); an item gone from the report has no size
+    size = {}
+    if has(con, "DASH_Item") and items:
+        size = {i: (f or 0.0, g or 0.0) for i, f, g in con.execute(
+            "SELECT item_id, feature_gb, file_gb FROM DASH_Item WHERE item_id IN (SELECT unnest(?))", [[x["item_id"] for x in items]]).fetchall()}
+    for x in items:
+        x["feature_gb"], x["file_gb"] = (r(v) for v in size.get(x["item_id"], (None, None))) if x["item_id"] in size else (None, None)
     owners = {}
     for x in items:
-        o = owners.setdefault((x["owner"] or "").lower(), {"owner": x["owner"], "last_login": x["owner_last_login"], "items": 0, "missing": 0, "failed": 0})
+        o = owners.setdefault((x["owner"] or "").lower(), {"owner": x["owner"], "last_login": x["owner_last_login"], "items": 0, "items_gb": 0.0,
+                                                          "missing": 0, "missing_gb": 0.0, "failed": 0, "failed_gb": 0.0, "passed": 0, "passed_gb": 0.0})
+        gb_ = (x["feature_gb"] or 0) + (x["file_gb"] or 0)
         o["items"] += 1
-        o[x["state"]] = o.get(x["state"], 0) + 1
+        o["items_gb"] = r(o["items_gb"] + gb_)
+        o[x["state"]] += 1
+        o[x["state"] + "_gb"] = r(o[x["state"] + "_gb"] + gb_)
     return {"edition": "full", "key": key, "items": items, "owners": sorted(owners.values(), key=lambda o: -o["items"]),
             **lookups(con, [x["owner"] for x in items])}
 
