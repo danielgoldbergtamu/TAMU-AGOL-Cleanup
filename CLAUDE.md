@@ -277,6 +277,12 @@ session must be able to find it. Working rules go here, decisions in the private
 operating the deployment in kubernetes-config. When something is decided or learned, write it there in the same
 session; local memory may point to it, never hold the only copy.
 
+**Every decision Dan makes goes into the decision register** (private `DECISIONS.md`) in the same session, as one
+entry with the next free `D-` id and the register's fixed fields: category, question, options as asked, the choice,
+his words verbatim, why, evidence (issue, PR, commit), supersedes, and whether it names anyone. Dan is writing a paper
+about this process; another session reads the register through private `PROCESS_RECORD.md` (Dan, 8 December 2026,
+kubernetes-config#286, 6A). A decision recorded only in chat or an issue is lost to the paper.
+
 ## No geography words for things that are not geography
 
 Dan, 8 December 2026: *"We must not use geography related words for things that are not about geography."* This
