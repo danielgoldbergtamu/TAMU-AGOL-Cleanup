@@ -486,7 +486,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
       <p class="note small">For the maintainer's workstation (PowerShell). A restore copies the item back from the Lifeboat and checks it; the delete itself stays recorded.</p>
       <div class="selbar"><label>Restore to <select id="rd-to"><option value="owner">owner: back to the owner's account</option><option value="me">me: my account, in a folder named for the owner</option><option value="user">user: another account (a supervisor), in a folder named for the owner</option></select></label>
         <input id="rd-user" placeholder="account, e.g. someone_tamu" hidden></div>
-      <p><b>Whole set</b> (<span id="rd-left"></span>) <button type="button" id="rd-copy-all">Copy</button></p><pre class="small" id="rd-cmd-all" style="white-space:pre-wrap"></pre></div>
+      <p><b>Whole set</b> (<span id="rd-left"></span>) <button type="button" class="pill fbtn" id="rd-copy-all">Copy restore command</button></p><pre class="small" id="rd-cmd-all" style="white-space:pre-wrap"></pre></div>
     <div class="tw" id="rd-targets"></div>
     <h4>Every run, in order</h4>
     <p class="note small">Everything the tool recorded for this set, oldest first: each run's own rows, as written at the time.</p>
@@ -1156,7 +1156,9 @@ async function removedView(open) {
   if (!X.sets.length) { $("#rd-sets").innerHTML = '<p class="note">No set has been recorded yet.</p>'; return; }
   const show = set => {
     const s = X.sets.find(v => v.set_id === set), acts = X.actions[set] || [];
-    if (!s) { $("#rd-detail").hidden = false; $("#rd-h").innerHTML = `<a href="#removed">Removals done</a> &rsaquo; no set ${esc(set)}`; return; }
+    if (!s) { $("#rd-detail").hidden = false; $("#rd-h").innerHTML = `<a href="#removed">Removals done</a> &rsaquo; no set ${esc(set)}`;
+      $("#rd-about").innerHTML = "The site's copy of the ledger has no such set yet: a set reaches it with the next hand-over or daily run.";
+      $("#rd-restore").hidden = true; $("#rd-targets").innerHTML = $("#rd-actions").innerHTML = ""; return; }
     $("#rd-detail").hidden = false;
     $("#rd-h").innerHTML = `<span class="crumbs small"><a href="#removed">Removals done</a> &rsaquo;</span> Set ${esc(s.set_id)} (${esc(OPNAME[s.operation || "delete"])})`;
     $("#rd-about").innerHTML = `<b>${esc(s.reason_code)}</b>: ${esc(s.reason_text)}<br>Approved by ${esc(s.approved_by)} on ${esc(s.approved_on)}: `
@@ -1175,6 +1177,9 @@ async function removedView(open) {
     const rs = (X.restores || {})[set] || {};
     const canRestore = Object.values(per).filter(t => t.a.target_kind === "item" && t.steps.live?.result === "deleted"
       && !(rs[t.a.target_id] || []).some(r => r.passed)).map(t => t.a.target_id);
+    // restored, and the copy since deleted: restore --again (Dan, 7 December 2026, 1A); the tool checks the copy is gone
+    const restoredOk = Object.values(per).filter(t => t.a.target_kind === "item" && t.steps.live?.result === "deleted"
+      && (rs[t.a.target_id] || []).some(r => r.passed)).map(t => t.a.target_id);
     const restored = t => { const list = rs[t.a.target_id] || [];
       if (!list.length) return t.steps.restore ? step(t, "restore") : muted("not restored");
       return list.map(r => `${r.passed ? '<span class="bk-ok">restored</span>' : '<b class="bk-bad">restore failed its checks</b>'} ${esc(r.restored_at)}`
@@ -1188,7 +1193,10 @@ async function removedView(open) {
           ? [["restore-check", "copy"], ["works-check", "works"]].filter(([p]) => t.steps[p]).map(([p, w]) => `${w}: <b>${esc(t.steps[p].result)}</b>${t.steps[p].message ? `<br><span class="small">${esc(t.steps[p].message)}</span>` : ""}`).join("<br>")
           : muted("none") },
       { h: "Given back", w: 1, f: t => t.steps["give-back"] ? step(t, "give-back") : muted("no") },
-      ...(canRestore.length ? [{ h: "Restore", f: t => canRestore.includes(t.a.target_id) ? `<button type="button" class="pill fbtn" data-restore="${esc(t.a.target_id)}">Copy command</button>` : "" }] : [])],
+      ...(s.kind === "items" && (s.operation || "delete") === "delete" ? [{ h: "Restore", f: t => canRestore.includes(t.a.target_id)
+          ? `<button type="button" class="pill fbtn" data-restore="${esc(t.a.target_id)}">Copy restore command</button>`
+          : restoredOk.includes(t.a.target_id) ? `<button type="button" class="pill fbtn" data-restore="${esc(t.a.target_id)}" data-again="1">Copy restore-again command</button>`
+            + `<br><span class="muted small">only if its restored copy has been deleted; refused while it is still in ArcGIS Online</span>` : "" }] : [])],
       Object.values(per));
     // copyable restore commands (Dan, 7 December 2026: "for the whole batch and per individual file ... The only options
     // should be where it should go - owner, me, or user"); for items deleted and not yet restored with a passed check
@@ -1204,7 +1212,7 @@ async function removedView(open) {
     $("#rd-to").onchange = $("#rd-user").oninput = redraw; redraw();
     $("#rd-copy-all").onclick = e => { if (!canRestore.length) return; if ($("#rd-to").value === "user" && !$("#rd-user").value.trim()) return alert("Type the account first."); copy(cmd("--all"), e.target); };
     $("#rd-targets").onclick = e => { const id = e.target?.dataset?.restore; if (!id) return;
-      if ($("#rd-to").value === "user" && !$("#rd-user").value.trim()) return alert("Type the account first."); copy(cmd(`--item ${id}`), e.target); };
+      if ($("#rd-to").value === "user" && !$("#rd-user").value.trim()) return alert("Type the account first."); copy(cmd(`--item ${id}${e.target.dataset.again ? " --again" : ""}`), e.target); };
     // every run stacked, oldest first, in place of a drop-down that showed one at a time (Dan, 7 December 2026: "show the
     // history of the run chronologically rather than having a selection box")
     const STEP = { "dry-run": "Dry run", live: s.kind === "items" && (s.operation || "delete") === "delete" ? "Delete" : "Live run", undo: "Undo",

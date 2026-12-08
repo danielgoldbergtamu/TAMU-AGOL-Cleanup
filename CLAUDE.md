@@ -108,6 +108,9 @@ passed its check. It signs in once, and an item that is refused (for example its
 reported, then the next one goes on. On the site, Removals done → a set → "Restore commands" builds both commands, for
 the whole set and for each item, with the destination picked there (owner, me or user:<account>). Dan asked for this on
 7 December 2026: "This will make it really easy and fast to do a restore if needed."
+`restore --item <id> --again` restores an item a second time after its restored copy has been deleted. It is refused
+while any earlier restored copy is still in ArcGIS Online, so it never makes a duplicate. On the site it is the "Copy
+restore-again command" button (Dan, 7 December 2026, 1A). Every restore button on the site says "Copy restore command".
 
 The restore-check's "owner" test checks the account and the folder. `delete_ledger.py give-back --set <id> --item
 <deleted id> --confirm <id> [--to ...]` moves a copy an earlier restore left behind to the same place. It changes

@@ -257,7 +257,7 @@ def restore_set(set_id, ledger_db, confirm, portals=None, now=None, out_dir=None
     return outcome
 
 
-def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir=None, to="auto"):
+def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir=None, to="auto", again=False):
     """Restores one item this ledger deleted. Returns the result rows.
     to (Dan, 7 December 2026, chosen at run time): see destination()."""
     check_to(to)
@@ -272,9 +272,11 @@ def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir
         if not con.execute("SELECT 1 FROM DELETE_Action WHERE set_id = ? AND target_id = ? AND phase = 'live' AND result = 'deleted'",
                            [set_id, item_id]).fetchone():
             delete_live.refuse(f"set {set_id} has not deleted item {item_id}: only items this ledger deleted are restored.")
-        again = con.execute("SELECT restored_id FROM DELETE_Restore WHERE set_id = ? AND item_id = ? AND passed", [set_id, item_id]).fetchone()
-        if again:
-            delete_live.refuse(f"{item_id} was restored already, as {again[0]}, and its check passed.")
+        done = [r[0] for r in con.execute("SELECT restored_id FROM DELETE_Restore WHERE set_id = ? AND item_id = ? AND passed",
+                                           [set_id, item_id]).fetchall()]
+        if done and not again:
+            delete_live.refuse(f"{item_id} was restored already, as {done[-1]}, and its check passed. If that copy has been "
+                               "deleted since, restore it again with --again.")
         was = con.execute("""SELECT item_owner, access, group_ids, lifeboat_item_id, title, item_type FROM LIFEBOAT_Check WHERE item_id = ?
                              ORDER BY checked_at DESC LIMIT 1""", [item_id]).fetchone()
     if not was or not was[3]:
@@ -284,6 +286,11 @@ def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir
     if portals is None:
         import lifeboat_check
         portals = Portals(db.agol_gis(personal=True), lifeboat_check.lifeboat_gis())
+    # --again (Dan, 7 December 2026, 1A): only when every earlier restored copy is gone from ArcGIS Online, so a
+    # restore again never makes a second copy beside the first
+    still = [r for r in done if again and portals.in_agol(r)]
+    if still:
+        delete_live.refuse(f"the restored copy {still[0]} is still in ArcGIS Online; --again is only for a copy that has been deleted.")
     if portals.in_agol(item_id):
         delete_live.refuse(f"{item_id} is in ArcGIS Online (perhaps restored from the recycle bin); nothing to restore.")
     dest_owner, dest_folder, where_to = destination(portals, owner, to)

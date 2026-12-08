@@ -441,6 +441,23 @@ def main():
     assert out == {"own1": "REFUSED: boss no longer has an account; use --to me or --to user:<account>. Nothing was changed."}, out
     out = delete_restore.restore_set(sid_own, ledger, sid_own, portals=P(), now=NOW, out_dir=tmp, to="user:chief_tamu")
     assert out == {"own1": "restored"}, out
+    # --again (1A): refused while the restored copy is in ArcGIS Online, allowed once it has been deleted
+    class P2(P):
+        def __init__(self, copy_there, **k):
+            super().__init__(**k); self.copy_there = copy_there
+        def in_agol(self, iid): return self.copy_there and iid == "new1"
+    try:
+        delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P2(False), now=NOW, out_dir=tmp)
+        raise AssertionError("not refused")
+    except SystemExit as e:
+        assert "--again" in str(e), e
+    try:
+        delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P2(True), now=NOW, out_dir=tmp, again=True)
+        raise AssertionError("not refused")
+    except SystemExit as e:
+        assert "still in ArcGIS Online" in str(e), e
+    r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P2(False), now=NOW, out_dir=tmp, again=True))
+    assert r[("own1", "restore-check")][0] == "passed", r
     print("delete_live: all tests passed")
 
 
