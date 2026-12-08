@@ -138,7 +138,8 @@ a.pill.fbtn.on { color: var(--current); border-color: currentColor; box-shadow: 
 .pill.in-use, .pill.year-not-restored { color: var(--warn); border-color: currentColor; }
 .pill.backup-failed { color: var(--limit); border-color: currentColor; }
 .bk-ok { color: var(--ok); } .bk-bad { color: var(--limit); font-weight: 600; }
-#backup.bk-single > .card:not(#bk-detail) { display: none; }   /* an item's own page: #bk:<item id> */
+#backup.bk-single > .card:not(#bk-detail) { display: none; }
+#removed.rd-single > .card:not(#rd-detail) { display: none; }   /* a set's own page: #set:<set id> (Dan, 7 December 2026) */   /* an item's own page: #bk:<item id> */
 .bk-detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
 .bk-detail dt { color: var(--ink-2); } .bk-detail dd { margin: 0; overflow-wrap: anywhere; }
 .statuses { border: 1px solid var(--line); padding: 12px 14px; margin-bottom: 16px; }
@@ -1148,14 +1149,15 @@ document.addEventListener("click", e => { if (e.target?.id !== "rw-svg") return;
 /* The deletion ledger (7 December 2026, kubernetes-config#230): delete, make-private and disable sets (#239). */
 const OPNAME = { "delete": "delete", "make-private": "make content private", "disable": "disable accounts" };
 const DONE_WORD = { "delete": "removed", "make-private": "made private", "disable": "changed" };
-async function removedView() {
+async function removedView(open) {
   const X = adopt(await apiData("removals_done"));
   if (!X) { $("#rd-sets").innerHTML = '<p class="note">The ledger could not be loaded.</p>'; return; }
   if (!X.sets.length) { $("#rd-sets").innerHTML = '<p class="note">No set has been recorded yet.</p>'; return; }
   const show = set => {
     const s = X.sets.find(v => v.set_id === set), acts = X.actions[set] || [];
+    if (!s) { $("#rd-detail").hidden = false; $("#rd-h").innerHTML = `<a href="#removed">Removals done</a> &rsaquo; no set ${esc(set)}`; return; }
     $("#rd-detail").hidden = false;
-    $("#rd-h").textContent = `Set ${s.set_id} (${OPNAME[s.operation || "delete"]})`;
+    $("#rd-h").innerHTML = `<span class="crumbs small"><a href="#removed">Removals done</a> &rsaquo;</span> Set ${esc(s.set_id)} (${esc(OPNAME[s.operation || "delete"])})`;
     $("#rd-about").innerHTML = `<b>${esc(s.reason_code)}</b>: ${esc(s.reason_text)}<br>Approved by ${esc(s.approved_by)} on ${esc(s.approved_on)}: `
       + `<q>${esc(s.approval_quote)}</q><br><span class="muted small">From ${esc(s.source_file)} (SHA-256 ${esc(s.source_sha256.slice(0, 12))}…)`
       + `${s.criteria ? `; ${esc(s.criteria)}` : ""}</span>`;
@@ -1213,14 +1215,15 @@ async function removedView() {
     };
     $("#rd-run").onchange = draw; draw();
   };
-  table("#rd-sets", [{ h: "Set", f: s => `<a href="#removed" data-set="${esc(s.set_id)}">${esc(s.set_id)}</a>` },
+  table("#rd-sets", [{ h: "Set", f: s => `<a href="#set:${encodeURIComponent(s.set_id)}">${esc(s.set_id)}</a>` },
     { h: "Operation", f: s => pill(OPNAME[s.operation || "delete"]) }, { h: "Recorded", k: "created_at" },
     { h: "Reason", f: s => `<b>${esc(s.reason_code)}</b><br><span class="small">${esc(s.reason_text)}</span>`, w: 1 },
     { h: "Approved", f: s => `${esc(s.approved_by)}<br><span class="muted small">${esc(s.approved_on)}</span>` }, { h: "Kind", k: "kind" },
     { h: "Targets", n: 1, f: s => n(s.targets) }, { h: "Feature", n: 1, f: s => gb(s.feature_gb) }, { h: "File", n: 1, f: s => gb(s.file_gb) },
     { h: "Runs", f: s => s.runs.map(r => `${esc(r.phase)} ${esc(r.at)}: ${n(r.delete)} ${r.phase === "dry-run" ? "would change" : r.phase === "undo" ? "put back" : DONE_WORD[s.operation || "delete"]}, ${n(r.skip)} other`).join("<br>") || '<span class="muted">none</span>' },
     { h: "Live run", f: s => s.live_at ? esc(s.live_at) : '<span class="muted">not run</span>' }], X.sets);
-  $("#rd-sets").onclick = e => { const a = e.target.closest("a[data-set]"); if (a) { e.preventDefault(); show(a.dataset.set); } };
+  // a set opens on its own page, #set:<set id>, not below the list (Dan, 7 December 2026)
+  if (open) show(open); else $("#rd-detail").hidden = true;
 }
 function removedList() {
   serverList("rlist", "removed", [
@@ -1229,7 +1232,7 @@ function removedList() {
     { h: "Owner", s: "owner", w: 1, f: r => r.kind === "item" ? who(r.owner, "", false) : "" },
     { h: "Last seen", s: "last_seen", d: 1, f: r => esc(r.last_seen) },
     { h: "Removed by", s: "removed_by", d: 1, f: r => esc(r.removed_by) },
-    { h: "Why", s: "reason_code", w: 1, f: r => `<b>${esc(r.reason_code)}</b>${r.reason_text ? `<br><span class="small">${esc(r.reason_text)}</span>` : ""}${r.set_id ? `<br><a class="small" href="#removed">set ${esc(r.set_id)}</a>` : ""}` },
+    { h: "Why", s: "reason_code", w: 1, f: r => `<b>${esc(r.reason_code)}</b>${r.reason_text ? `<br><span class="small">${esc(r.reason_text)}</span>` : ""}${r.set_id ? `<br><a class="small" href="#set:${encodeURIComponent(r.set_id)}">set ${esc(r.set_id)}</a>` : ""}` },
     { h: "Lifeboat", s: "lifeboat_state", f: r => esc(r.lifeboat_state || "") + (r.owner_substituted ? `<br><span class="muted small">held under ${esc(r.lifeboat_owner)}</span>` : "") },
     { h: "May leave the Lifeboat", s: "lifeboat_release_on", d: 1, f: r => r.lifeboat_release_on <= new Date().toISOString().slice(0, 10) ? `<b>${esc(r.lifeboat_release_on)}</b> <span class="muted small">reached</span>` : esc(r.lifeboat_release_on) },
     { h: "Feature", s: "feature_gb", n: 1, d: 1, f: r => r.kind === "item" ? gb(r.feature_gb) : "" },
@@ -1244,6 +1247,12 @@ const REDRAW = { removed: () => { removedView(); removedList(); }, overview: () 
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   $("#backup")?.classList.remove("bk-single");
+  $("#removed")?.classList.remove("rd-single");
+  if (h.startsWith("set:") && D.edition === "full") {
+    document.querySelectorAll("section.panel").forEach(s => { s.hidden = s.id !== "removed"; });
+    document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#removed"));
+    $("#removed").classList.add("rd-single"); scrollTo(0, 0); removedView(h.slice(4)); return;
+  }
   if (h.startsWith("chg:") && D.edition === "full") {
     document.querySelectorAll("section.panel").forEach(s => { s.hidden = s.id !== "changeview"; });
     document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#changes"));
