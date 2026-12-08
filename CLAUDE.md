@@ -277,6 +277,15 @@ session must be able to find it. Working rules go here, decisions in the private
 operating the deployment in kubernetes-config. When something is decided or learned, write it there in the same
 session; local memory may point to it, never hold the only copy.
 
+## No geography words for things that are not geography
+
+Dan, 8 December 2026: *"We must not use geography related words for things that are not about geography."* This
+is a GIS organization: "map", "layer", "location", "region", "zone", "boundary" and the like mean ArcGIS things
+here. Use them only for those (a web map, a feature layer). For anything else, in chat, on the site, in issues and
+in code comments, use a plain word: the item dependencies (not "the dependency map"), a list, an index, a lookup,
+a table, an overview. Old names already in files, tables and commands are being renamed (kubernetes-config issue
+on the renaming); until then, call them by what they do, not by "map".
+
 ## Git
 
 Commit freely with a message that says why, then **push both repositories yourself** (Dan,
