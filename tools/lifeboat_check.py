@@ -721,6 +721,7 @@ def main(argv=None):
     a_groups, checked, reused, passed = {}, 0, 0, 0
     types = {**{k: "BOOLEAN" for k in TESTS + ["passed"]}, "agol_modified": "BIGINT", "lifeboat_modified": "BIGINT",
              "check_version": "INTEGER", "backup_year": "INTEGER", "seconds": "DOUBLE", "owner_substituted": "BOOLEAN",
+             "created": "TIMESTAMP", "modified": "TIMESTAMP", "lifeboat_created": "TIMESTAMP", "checked_at": "TIMESTAMP",   # a first row with none must not fix the type
              **{c_: "VARCHAR" for c_ in ("agol_url", "lifeboat_url", "evidence", "evidence_sha256", "lifeboat_owner")}}
 
     def check_one(a):
