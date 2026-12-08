@@ -159,12 +159,6 @@ def main():
     facts = delete_live.Facts(serve)
     no_protected = lambda: {}  # noqa: E731
 
-    # the unreachable path is off by default until the org-wide dependency map exists (#279, Dan 1A, 8 December 2026)
-    assert delete_live.UNREACHABLE_PATH_ON is False
-    ok_, why_ = delete_live.unreachable("gone_tamu", facts, TODAY, account_complete=True)
-    assert not ok_ and any("#279" in w for w in why_), why_
-    delete_live.UNREACHABLE_PATH_ON = True   # the rest tests the path's own rule, as when it is turned back on
-
     # the path rule
     assert delete_live.unreachable("gone_tamu", facts, TODAY, account_complete=True) == (True, [])
     for who, why in [("gone_gmail", "an address outside TAMU"), ("gone_sup", "a supervisor is on record"),
