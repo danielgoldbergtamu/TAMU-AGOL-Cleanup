@@ -951,32 +951,41 @@ function batchCsv(kind, rows) {
   a.download = `PROPOSED-deletions_batch-${kind}_${stamp}.csv`;
   document.body.appendChild(a); a.click(); a.remove();
 }
-function batchView() {
+async function batchView() {
   const b = batchGet();
+  // What the ledger has deleted already (Removals done): the batch lives in this browser and did not know, so the first
+  // test's deleted map stayed in it and nearly went into the next set file (Dan, 7 December 2026, 2A). Such rows are
+  // marked and left out of the set file and the totals.
+  const done = {};
+  const L = await apiData("removals_done");
+  for (const acts of Object.values((L && L.actions) || {}))
+    for (const a of acts) if (a.phase === "live" && a.result === "deleted" && !done[a.target_id]) done[a.target_id] = `${a.at.slice(0, 10)}, set ${a.set_id}`;
   // The badge beside each item reads D.lifeboat, which holds only the items of views fetched in this visit; the batch
   // is drawn from this browser's copy, so its rows' own record of the check fills the gaps (an item that passed showed
   // "not checked", 7 December 2026).
   for (const r of Object.values(b.items)) if (["confirmed", "failed", "missing"].includes(r.lifeboat_backup) && ["", "unchecked"].includes(lbState(r.item_id)))
     (D.lifeboat = D.lifeboat || {})[r.item_id] = [r.lifeboat_backup, String(r.lifeboat_checked || "").slice(0, 10), ""];
   for (const kind of ["items", "accounts"]) {
-    const rows = Object.values(b[kind]), sum = k => rows.reduce((a, r) => a + (+r[k] || 0), 0);
+    const all = Object.values(b[kind]), key = r => kind === "items" ? r.item_id : r.key;
+    const gone = all.filter(r => done[key(r)]), rows = all.filter(r => !done[key(r)]), sum = k => rows.reduce((a, r) => a + (+r[k] || 0), 0);
     const box = $(`#batch-${kind}-sum`);
     box.innerHTML = `<b>${n(rows.length)} ${kind}</b>${rows.length ? ` &middot; feature ${gb(sum("feature_gb"))} &middot; file ${gb(sum("file_gb"))}`
         + (kind === "items" ? ` &middot; ${n(new Set(rows.map(r => r.owner)).size)} owners` : ` &middot; ${n(sum("lb_backed"))} of ${n(sum("lb_items"))} items backed up`) : ' <span class="muted">Empty.</span>'}
-      <div><button type="button" data-a="csv"${rows.length ? "" : " disabled"}>Download as a set file</button><button type="button" data-a="empty"${rows.length ? "" : " disabled"}>Empty</button></div>`;
+      ${gone.length ? `<p class="note"><b>${n(gone.length)} already deleted</b> (marked below): left out of the set file and these totals. Remove them from the batch.</p>` : ""}
+      <div><button type="button" data-a="csv"${rows.length ? "" : " disabled"}>Download as a set file</button><button type="button" data-a="empty"${all.length ? "" : " disabled"}>Empty</button></div>`;
     box.querySelector('[data-a="csv"]').onclick = () => batchCsv(kind, rows);
-    box.querySelector('[data-a="empty"]').onclick = () => { if (!confirm(`Empty the ${rows.length} ${kind} from the batch?`)) return; const x = batchGet(); x[kind] = {}; batchPut(x); batchView(); };
+    box.querySelector('[data-a="empty"]').onclick = () => { if (!confirm(`Empty the ${all.length} ${kind} from the batch?`)) return; const x = batchGet(); x[kind] = {}; batchPut(x); batchView(); };
     const rm = r => `<button type="button" class="pill fbtn" data-rm="${esc(kind === "items" ? r.item_id : r.key)}">remove</button>`;
     const added = r => esc(String(r.added_to_batch).slice(0, 16).replace("T", " ")) + `<br><span class="muted small">${esc(r.from_page || "")}</span>`;
     table(`#batch-${kind}`, kind === "items"
-      ? [{ h: "Item", f: r => `${itemLink(r.item_id, r.title)}<br><span class="muted small">${esc(r.item_type)}</span>`, w: 1 },
+      ? [{ h: "Item", f: r => `${itemLink(r.item_id, r.title)}${done[r.item_id] ? ` <span class="pill">already deleted ${esc(done[r.item_id])}</span>` : ""}<br><span class="muted small">${esc(r.item_type)}</span>`, w: 1 },
          { h: "Backup check", f: r => bkLinks(r.item_id, !!r.lifeboat_backup) },  /* only checked items can be in the batch */ { h: "Owner", f: r => who(r.owner, "", true, true), w: 1 },
          { h: "Owner status", f: r => r.owner_status ? pill(r.owner_status) : "" }, { h: "Shared", f: r => esc(r.share || "") }, { h: "Year", n: 1, k: "backup_year" },
          { h: "Feature", n: 1, f: r => gb(r.feature_gb) }, { h: "File", n: 1, f: r => gb(r.file_gb) }, { h: "Added", f: added }, { h: "", f: rm }]
-      : [{ h: "Account", f: r => who(r.user, "", false), w: 1 }, { h: "Classification", f: r => r.classification ? pill(r.classification) : "" },
+      : [{ h: "Account", f: r => who(r.user, "", false) + (done[r.key] ? ` <span class="pill">already deleted ${esc(done[r.key])}</span>` : ""), w: 1 }, { h: "Classification", f: r => r.classification ? pill(r.classification) : "" },
          { h: "Last sign-in", f: r => r.last_login ? esc(String(r.last_login).slice(0, 10)) : muted("never") }, { h: "Items", n: 1, f: r => n(r.items || 0) },
          { h: "Backed up", n: 1, f: r => r.lb_items ? `${n(r.lb_backed)} of ${n(r.lb_items)}` : muted("no items") }, { h: "Feature", n: 1, f: r => gb(r.feature_gb) },
-         { h: "Groups owned", n: 1, f: r => n(r.groups_owned || 0) }, { h: "Added", f: added }, { h: "", f: rm }], rows);
+         { h: "Groups owned", n: 1, f: r => n(r.groups_owned || 0) }, { h: "Added", f: added }, { h: "", f: rm }], [...gone, ...rows]);
     $(`#batch-${kind}`).onclick = e => { const id = e.target?.dataset?.rm; if (!id) return; const x = batchGet(); delete x[kind][id]; batchPut(x); batchView(); };
   }
 }
