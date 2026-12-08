@@ -338,7 +338,7 @@ def contacts(con, named, affiliations=(), owners=False):
     if owners:
         where.append("items > 0")
     cols = ", ".join(f'"{c_}"' for c_ in CONTACT_COLUMNS)
-    rows_ = con.execute(f"SELECT {cols} FROM DASH_Contact WHERE {' AND '.join(where)} ORDER BY affiliation, name", params).fetchall()
+    rows_ = con.execute(f"SELECT {cols} FROM DASH_Contact WHERE {' AND '.join(where)} ORDER BY affiliation, name, email", params).fetchall()
     summary = con.execute("SELECT affiliation, COUNT(*), COUNT(*) FILTER (items > 0) FROM DASH_Contact GROUP BY 1 ORDER BY 2 DESC").fetchall()
     return {"columns": CONTACT_COLUMNS, "rows": rows_, "summary": [{"affiliation": a or "", "people": p_, "owners": o_} for a, p_, o_ in summary]}
 
@@ -413,7 +413,7 @@ def backup(con, named):
     if not named or not has(con, "LIFEBOAT_Check"):
         return None
     checks = rows(con, "SELECT * FROM LIFEBOAT_Check QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1 "
-                       "ORDER BY backup_year, title")
+                       "ORDER BY backup_year, title, item_id")
     years = {}
     if has(con, "LIFEBOAT_RestoredYears"):   # the newest export's list
         years = {y: [o, w] for y, o, w in con.execute("SELECT year, restored_on, said_by FROM LIFEBOAT_RestoredYears "
@@ -575,10 +575,10 @@ def _period(expr, as_of, edges, never):
     return f"CASE WHEN {expr} IS NULL THEN '{never}' {whens} ELSE '{edges[-1][1]}' END"
 
 
-def _listing(con, base, params, sorts, sort, desc, offset, csv_out):
+def _listing(con, base, params, sorts, sort, desc, offset, csv_out, tie):
     """(total, rows) of a listing: one page of LIST_PAGE, or every row for the CSV."""
     order = sorts.get(sort) or next(iter(sorts.values()))
-    sql = f"SELECT * FROM ({base}) ORDER BY {order} {'DESC' if desc else 'ASC'} NULLS LAST"
+    sql = f"SELECT * FROM ({base}) ORDER BY {order} {'DESC' if desc else 'ASC'} NULLS LAST, {tie}"
     total = con.execute(f"SELECT COUNT(*) FROM ({base})", params).fetchone()[0]
     if not csv_out:
         sql += f" LIMIT {LIST_PAGE} OFFSET {max(0, int(offset or 0))}"
@@ -638,7 +638,7 @@ def account_list(con, named, q="", classification="", login="", signin="", role=
                                   COALESCE(SUM(i.feature_gb) FILTER (WHERE {confirmed}), 0) AS lb_backed_gb
                            FROM DASH_Item i {lb_join} GROUP BY i.key) b ON b.key = a.key
                 WHERE {' AND '.join(where)}""")
-    total, found = _listing(con, base, params, ACCOUNT_SORTS, sort, desc, offset, csv_out)
+    total, found = _listing(con, base, params, ACCOUNT_SORTS, sort, desc, offset, csv_out, "key")
     for x in found:
         x["feature_gb"], x["file_gb"], x["lb_backed_gb"] = r(x["feature_gb"] or 0), r(x["file_gb"] or 0), r(x["lb_backed_gb"])
         x["lb_share"] = None if x["lb_share"] is None else round(float(x["lb_share"]), 3)
@@ -689,7 +689,7 @@ def item_list(con, named, q="", item_type="", owner_status="", viewed="", share=
                        {"CAST(l.checked_at AS DATE)" if lb else "NULL"} AS lifeboat_checked, {lb_sub} AS lifeboat_held_by
                 FROM DASH_Item i LEFT JOIN DASH_Account a ON a.key = i.key {lb_join}
                 WHERE {' AND '.join(where)}""")
-    total, found = _listing(con, base, params, ITEM_SORTS, sort, desc, offset, csv_out)
+    total, found = _listing(con, base, params, ITEM_SORTS, sort, desc, offset, csv_out, "item_id")
     for x in found:
         x["feature_gb"], x["file_gb"] = r(x["feature_gb"] or 0), r(x["file_gb"] or 0)
         for k in ("created", "modified", "last_viewed", "lifeboat_checked"):
@@ -724,7 +724,7 @@ def entra_group_list(con, named, q="", current="", named_only="", sort="members_
         where.append("name IS NOT NULL" if named_only == "yes" else "name IS NULL")
     base = f"""SELECT *, CASE WHEN members_now > 0 THEN not_current_now / members_now END AS not_current_share
                FROM ENTRA_Group WHERE {' AND '.join(where)}"""
-    total, found = _listing(con, base, params, GROUP_SORTS, sort, desc, offset, csv_out)
+    total, found = _listing(con, base, params, GROUP_SORTS, sort, desc, offset, csv_out, "group_id")
     for x in found:
         x["first_seen"], x["last_lost"] = str(x["first_seen"] or ""), str(x["last_lost"] or "")
         x["not_current_share"] = None if x["not_current_share"] is None else round(float(x["not_current_share"]), 3)
@@ -756,7 +756,7 @@ def removed_list(con, named, q="", kind="", reason="", release="", held="", sort
     if held == "substituted":
         where.append("owner_substituted")
     base = f"SELECT * FROM REMOVED_Record WHERE {' AND '.join(where)}"
-    total, found = _listing(con, base, params, REMOVED_SORTS, sort, desc, offset, csv_out)
+    total, found = _listing(con, base, params, REMOVED_SORTS, sort, desc, offset, csv_out, "kind, id")
     for x in found:
         x["feature_gb"], x["file_gb"] = r(x["feature_gb"] or 0), r(x["file_gb"] or 0)
         for k in ("last_seen", "removed_by", "lifeboat_release_on"):
@@ -947,7 +947,7 @@ def sweep_items(con, named, key):
     L = f"(SELECT * FROM LIFEBOAT_Check QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1) WHERE {cond}"
     items = rows(con, f"""SELECT item_id, title, item_type, item_owner AS owner, CAST(created AS DATE) AS created, backup_year,
         CASE WHEN passed THEN 'passed' WHEN found = false THEN 'missing' ELSE 'failed' END AS state, failed_tests,
-        CAST(checked_at AS VARCHAR) AS checked_at, run_id, agol_url, lifeboat_url FROM {L} ORDER BY lower(item_owner), created""", params)
+        CAST(checked_at AS VARCHAR) AS checked_at, run_id, agol_url, lifeboat_url FROM {L} ORDER BY lower(item_owner), created, item_id""", params)
     # each owner's last sign-in (Dan, 7 December 2026: "include the last login of the user on all of the sweeps pages")
     login = {}
     if has(con, "DASH_Account"):

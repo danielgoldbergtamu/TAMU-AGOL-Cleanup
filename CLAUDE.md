@@ -265,6 +265,16 @@ image, checking a run) is in the private kubernetes-config repository, folder `1
   it is the first code in plain Postgres SQL. The end state is 1C: every writer in plain
   Postgres SQL, and no DuckDB file. The CI build tests both modules against a throwaway Postgres
   (`.github/workflows/image.yml`, job `test-postgres`) before it builds the image.
+  Phase 4 (D-0181: "1a"): the site's queries are rewritten in plain Postgres SQL, in `dashboard/queries_pg.py`.
+  Every name is lower case, and the tables the site works out for itself are in schema `site`
+  (`tools/pg_site_tables.py`, built after each copy). `AGOL_SITE_DB=postgres` on the web deployment switches the
+  site to them; `duckdb` (the default) keeps the published copy, so going back is that one setting.
+  `tools/pg_compare_site.py` asks both modules the same 96 questions and compares the answers. Run it in the web
+  pod, where it reads only. On 8 December 2026 every answer agreed, apart from the third decimal of a few summed
+  GB. **In Postgres, never write a correlated subquery over a large table** (`WHERE run_id = (SELECT MAX(...)
+  WHERE x.as_of = s.as_of)`). DuckDB rewrites it into one pass; Postgres runs it once per row, and over the
+  827,000 snapshot rows it never finished (8 December 2026). Join on a grouped subquery instead. Every sort that
+  pages also ends with a unique column, so equal values come back in the same order every time.
 - The daily job stops unless its AGOL account can only view (`tools/check_read_only.py`). Never widen
   `agol_db.READ_ONLY_PRIVILEGES` to let it run with more.
 - **The Entra lookup** still needs Dan's Microsoft sign-in, so it runs on his workstation **every Monday, before

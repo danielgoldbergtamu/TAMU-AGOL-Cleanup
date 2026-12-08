@@ -50,8 +50,16 @@ CACHE_DIR = os.environ.get("AGOL_WEB_CACHE_DIR") or tempfile.gettempdir()   # th
 DB_MEMORY = os.environ.get("AGOL_WEB_DB_MEMORY", "512MB")                    # DuckDB's limit, below the pod's
 sys.path.insert(0, os.path.join(REPO, "dashboard"))
 sys.path.insert(0, REPO)
-import queries  # noqa: E402
 import agol_pg  # noqa: E402
+# Where the site reads its data (kubernetes-config#289 phase 4, D-0181): "postgres", the cluster's database, with the
+# queries of dashboard/queries_pg.py; or "duckdb", the copy the daily job publishes (agol-serve.duckdb), with those of
+# dashboard/queries.py. The two answer the same (tools/pg_compare_site.py); duckdb stays until the copy is retired,
+# so the site can go back to it by this setting alone.
+SITE_DB = os.environ.get("AGOL_SITE_DB", "duckdb").strip().lower()
+if SITE_DB == "postgres":
+    import queries_pg as queries  # noqa: E402
+else:
+    import queries  # noqa: E402
 
 DEV = os.environ.get("AGOL_WEB_ENV") == "development"
 AUTH_DISABLED = os.environ.get("AUTH_DISABLED") == "1"
@@ -187,7 +195,36 @@ _db = {"mtime": None, "con": None, "local": None}
 _db_lock = threading.Lock()
 
 
+class _PgSession:
+    """This thread's Postgres connection, as the views take it (execute), with close() leaving it open for the next
+    request on the thread. A broken connection is opened again on the next request."""
+    def __init__(self, con):
+        self.con = con
+
+    def execute(self, *a, **kw):
+        return self.con.execute(*a, **kw)
+
+    def close(self):
+        pass
+
+
+_pg = threading.local()
+
+
+def site_pg():
+    """A session on Postgres as the site's own role (agol_site, read-only): one connection per worker thread."""
+    con = getattr(_pg, "con", None)
+    if con is None or con.closed or con.broken:
+        _pg.con = con = queries.connect("agol site")
+    return _PgSession(con)
+
+
 def serving_db():
+    """Where the views read: Postgres (site_pg) or, with AGOL_SITE_DB=duckdb, the DuckDB copy (below)."""
+    return site_pg() if SITE_DB == "postgres" else serving_duckdb()
+
+
+def serving_duckdb():
     """A cursor on the newest copy of the site's database. Each new copy the daily job publishes is copied to this
     pod's own disk and opened there, read-only: the shared volume is NFS underneath, where DuckDB's file locks are
     not to be trusted, and the job can then replace its file at any time. The previous connection closes when its
@@ -504,4 +541,4 @@ def deps_live(request: Request):
 @app.get("/healthz")
 async def healthz():
     """For the cluster's probes: up, and whether the daily job has published the site's database. No data."""
-    return {"ok": True, "database": os.path.exists(os.path.join(OUTPUT_DIR, SERVE_DB))}
+    return {"ok": True, "site_db": SITE_DB, "database": SITE_DB == "postgres" or os.path.exists(os.path.join(OUTPUT_DIR, SERVE_DB))}
