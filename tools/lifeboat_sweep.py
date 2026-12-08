@@ -152,7 +152,8 @@ def main(argv=None):
                 batch = owners[b:b + OWNER_BATCH]
                 try:
                     checked, _ = run_and_hand_over(args, f"owners-{b + 1}-{b + len(batch)}",
-                                                   ["--from-year", str(restored[0]), "--to-year", str(restored[-1]), "--owners", ",".join(batch)])
+                                                   ["--from-year", str(restored[0]), "--to-year", str(restored[-1]), "--owners", ",".join(batch),
+                                                    "--batch", f"owners-{b + 1}-{b + len(batch)}", "--queue-size", str(len(owners))])
                     checked_pass += checked
                 except SystemExit as e:
                     log(f"owners {b + 1}-{b + len(batch)}: REFUSED: {e}")
@@ -163,7 +164,7 @@ def main(argv=None):
                     time.sleep(args.retry_minutes * 60)
         for y in years:
             try:
-                checked, _ = run_and_hand_over(args, str(y), ["--from-year", str(y), "--to-year", str(y)])
+                checked, _ = run_and_hand_over(args, str(y), ["--from-year", str(y), "--to-year", str(y), "--batch", str(y)])
                 checked_pass += checked
             except SystemExit as e:   # a refusal (not read-only, settings missing): stop, and say why
                 log(f"{y}: REFUSED: {e}")

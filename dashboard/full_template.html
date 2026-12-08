@@ -139,7 +139,10 @@ a.pill.fbtn.on { color: var(--current); border-color: currentColor; box-shadow: 
 .pill.backup-failed { color: var(--limit); border-color: currentColor; }
 .bk-ok { color: var(--ok); } .bk-bad { color: var(--limit); font-weight: 600; }
 #backup.bk-single > .card:not(#bk-detail) { display: none; }
-#removed.rd-single > .card:not(#rd-detail) { display: none; }   /* a set's own page: #set:<set id> (Dan, 7 December 2026) */   /* an item's own page: #bk:<item id> */
+#removed.rd-single > .card:not(#rd-detail) { display: none; }
+#sweep.sw-single > .card:not(#sw-detail) { display: none; }   /* one part of the sweep: #sw:<what>:<state> */
+.sw-legend { display: flex; gap: 1em; flex-wrap: wrap; font-size: .85em; margin: .3em 0 .6em; } .sw-legend i { display: inline-block; width: .9em; height: .9em; border-radius: 2px; margin-right: .3em; vertical-align: -1px; }
+.sw-bar { height: 14px; background: var(--line); border-radius: 7px; overflow: hidden; } .sw-bar > span { display: block; height: 100%; background: var(--current); }   /* a set's own page: #set:<set id> (Dan, 7 December 2026) */   /* an item's own page: #bk:<item id> */
 .bk-detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
 .bk-detail dt { color: var(--ink-2); } .bk-detail dd { margin: 0; overflow-wrap: anywhere; }
 .statuses { border: 1px solid var(--line); padding: 12px 14px; margin-bottom: 16px; }
@@ -166,7 +169,9 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="navrow"><span class="navlabel">Status</span><a href="#overview">Overview</a><a href="#units">Colleges and departments</a><a href="#changes">Changes</a><a href="#quality">Data quality</a><a href="#runs">Runs</a></div>
   <div class="navrow"><span class="navlabel">People</span><a href="#accounts">Accounts</a><a href="#users">Largest owners</a><a href="#people">Multi-Account Holders</a><a href="#students">Students</a><a href="#entragroups">Entra groups</a></div>
   <div class="navrow"><span class="navlabel">Content</span><a href="#content">Content</a><a href="#items">Largest layers</a></div>
-  <div class="navrow"><span class="navlabel">Removal</span><a href="#process">How removal works</a><a href="#removals">Proposed removals</a><a href="#review">Review</a><a href="#backup">Backup check</a><a href="#batch">Delete batch</a><a href="#removed">Removals done</a></div>
+  <div class="navrow"><span class="navlabel">Removal process</span><a href="#process">How removal works</a><a href="#tested">Cases tested</a></div>
+  <div class="navrow"><span class="navlabel">Removal</span><a href="#removals">Proposed removals</a><a href="#review">Review</a><a href="#batch">Delete batch</a><a href="#removed">Removals done</a></div>
+  <div class="navrow"><span class="navlabel">AGOL Backups</span><a href="#backup">Backup check</a><a href="#sweep">Item sweeps</a></div>
 </nav>
 
 <section class="panel stack" id="unitview" hidden aria-live="polite">
@@ -276,6 +281,42 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <div class="controls"><label for="st-q">Search <input id="st-q" type="search" placeholder="account, major, college, department"></label>
       <span>Showing <b id="st-shown"></b></span><button type="button" class="pill fbtn" id="st-csv">Download students (CSV)</button></div>
     <div class="tw tall" id="st-list"></div></div>
+</section>
+
+<section class="panel stack" id="sweep">
+  <div class="card"><h2>Item sweeps</h2>
+  <p class="lede">The Lifeboat sweep checks each item in ArcGIS Online against its copy in the Lifeboat, owners not current first, in
+    the order they would be removed. It runs without stopping on the cluster; this page shows it as of the newest run the site has
+    received (the daily run at 06:30, or a hand-over). Click a year, month or test for the owners and items behind it, and download
+    them to run through the backup again.</p>
+  <div class="tiles" id="sw-tiles"></div></div>
+  <div class="card"><h3>Where the sweep is</h3><div id="sw-queue"></div></div>
+  <div class="card"><h3>Each item's latest check, by year</h3>
+    <div class="sw-legend"><span><i style="background:var(--ok)"></i>passed</span><span><i style="background:var(--warn)"></i>in the Lifeboat, a test failed</span><span><i style="background:var(--limit)"></i>not in the Lifeboat</span></div>
+    <div class="chart" id="sw-years"></div><div class="tw" id="sw-years-t"></div></div>
+  <div class="card"><h3>Not in the Lifeboat, by month created</h3>
+    <p class="note">Only years with at least 50 items missing from the Lifeboat (the others are in the table above). A month that is mostly missing points at a gap in the Lifeboat's copy, not at the items.</p>
+    <div class="chart" id="sw-months"></div></div>
+  <div class="card"><h3>Tests that fail</h3><p class="note">Items in the Lifeboat whose copy fails a test; an item can fail several.</p>
+    <div class="chart" id="sw-tests"></div></div>
+  <div class="card"><h3>Recent runs</h3><div class="tw" id="sw-runs"></div></div>
+  <div class="card" id="sw-detail" hidden><h3 id="sw-h"></h3><p class="note" id="sw-about"></p>
+    <div class="selbar"><button type="button" id="sw-csv">Download items (CSV)</button><button type="button" id="sw-ocsv">Download owners (CSV)</button></div>
+    <h4>Owners</h4><div class="tw" id="sw-owners"></div><h4>Items</h4><div class="tw tall" id="sw-items"></div></div>
+</section>
+
+<section class="panel stack" id="tested">
+  <div class="card"><h2>Cases tested</h2>
+  <p class="lede">Every kind of delete and restore the tool has to handle, and whether it has been tried for real against ArcGIS
+    Online and the Lifeboat. Each passed case links to its set on Removals done, where every run of it is recorded. Before
+    the first real set, every case here has to pass (the maintainer, 7 December 2026: "We have to make sure that we can
+    restore parts and wholes").</p>
+  <p class="note">What a restore can and cannot do: it brings back <b>items</b>, one at a time or a whole set, to the owner, to
+    the maintainer (in a folder named for the owner) or to another account such as a supervisor. A deleted <b>account</b>
+    cannot be restored, so its content goes to the maintainer or another account. Deleted <b>groups</b> are not restored:
+    a restored item's sharing with a group that is gone is reported and skipped.</p>
+  <div class="tiles" id="ts-tiles"></div></div>
+  <div class="card"><h3>The cases</h3><div class="tw" id="ts-cases"></div></div>
 </section>
 
 <section class="panel stack" id="process">
@@ -1260,11 +1301,115 @@ function removedList() {
     { k: "held", label: "Lifeboat owner", show: () => "substituted" },
   ], "removed_by");
 }
-const REDRAW = { removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
+/* The Lifeboat sweep (Dan, 7 December 2026: "keep track of the sweep results in the site so I can always know what the
+   status is", "visualize the sweep results", "drill down ... which users and which items have failed", and "export failures
+   so they can be re-run with the backup tool again"). */
+const SW_SEGS = [["passed", "var(--ok)", "passed"], ["failed", "var(--warn)", "a test failed"], ["missing", "var(--limit)", "not in the Lifeboat"]];
+function stackbars(el, rows, segs) {   // rows [{label, v: {seg: n}, key}], each segment a link to #sw:<key>:<seg>
+  const box = $(el), W = Math.max(300, box.clientWidth || 600), lw = 90, vw = 70, rh = 25, bh = 14, pw = W - lw - vw;
+  const tot = r => segs.reduce((a, [k]) => a + (r.v[k] || 0), 0), max = Math.max(1, ...rows.map(tot)), x = v => pw * v / max;
+  let y = 2, out = ""; const H = rows.length * rh + 30;
+  for (const t of ticks(max, 5)) out += `<line class="grid" x1="${lw + x(t)}" x2="${lw + x(t)}" y1="0" y2="${H - 22}"/><text x="${lw + x(t)}" y="${H - 6}" text-anchor="middle">${n(t)}</text>`;
+  rows.forEach((r, i) => {
+    let at = lw; out += `<text x="0" y="${y + rh / 2 + 4}">${esc(r.label)}</text>`;
+    for (const [k, color, word] of segs) { const w = x(r.v[k] || 0); if (w <= 0) continue;
+      out += `<rect class="seg" x="${at}" y="${y + (rh - bh) / 2}" width="${Math.max(w - 1, .5)}" height="${bh}" fill="${color}" data-href="#sw:${r.key}:${k}" data-tip="${esc(`<b>${r.label}</b><br>${n(r.v[k])} ${word}`)}" tabindex="0" role="link" aria-label="${esc(`${r.label}: ${n(r.v[k])} ${word}`)}"/>`; at += w; }
+    out += `<text class="val" x="${at + 6}" y="${y + rh / 2 + 4}">${n(tot(r))}</text>`; y += rh; });
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${out}</svg>`;
+  box.querySelectorAll("rect.seg").forEach(g => { const show = e => tip(e, g.dataset.tip);
+    g.style.cursor = "pointer"; g.addEventListener("mousemove", show); g.addEventListener("focus", show); g.addEventListener("mouseleave", untip); g.addEventListener("blur", untip);
+    const go = () => { untip(); location.hash = g.dataset.href; }; g.addEventListener("click", go); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); });
+}
+const MONTHS = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+async function sweepView(open) {
+  $("#sweep").classList.toggle("sw-single", !!open);
+  if (open) return sweepDetail(open);
+  $("#sw-detail").hidden = true;
+  const X = await apiData("sweep");
+  if (!X) { $("#sw-tiles").innerHTML = '<p class="note">The sweep\'s results could not be loaded.</p>'; return; }
+  const T = X.totals || {}, Q = X.queue, a = (k, s_) => `<a href="#sw:all:${k}">${s_}</a>`;
+  $("#sw-tiles").innerHTML = [["Items checked", n(T.checked || 0), `${n(T.owners || 0)} owners`], ["Passed", n(T.passed || 0), pct(T.passed, T.checked)],
+    ["Not in the Lifeboat", a("missing", n(T.missing || 0)), pct(T.missing, T.checked)], ["A test failed", a("failed", n(T.failed || 0)), pct(T.failed, T.checked)],
+    ["Checks in the last day", n(X.last_24h || 0), `newest ${esc(T.newest || "")}`]]
+    .map(([l, v, nn]) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("");
+  $("#sw-queue").innerHTML = Q ? `<p><b>${n(Q.done)} of ${n(Q.size)} accounts</b> in the owner order (${pct(Q.done, Q.size)}), batch ${esc(Q.batch)}, ${esc(Q.at)}.</p>`
+      + `<div class="sw-bar" role="img" aria-label="${pct(Q.done, Q.size)} of the owner order"><span style="width:${(100 * Q.done / Q.size).toFixed(1)}%"></span></div>`
+      + '<p class="note">The owner order is every account not current that owns content, longest since its last sign-in first. After it, the sweep goes year by year, then starts again, checking only what changed.</p>'
+    : '<p class="note">Not recorded yet: the sweep notes its place in the owner order from this version on, and it shows here after its next batch reaches the site.</p>';
+  const yrs = X.years || [];
+  stackbars("#sw-years", yrs.map(y => ({ label: String(y.year), key: y.year, v: y })), SW_SEGS);
+  table("#sw-years-t", [{ h: "Year", f: y => `${esc(y.year)}${y.restored ? "" : ' <span class="muted small">not restored</span>'}` }, { h: "Owners", n: 1, f: y => n(y.owners) },
+    { h: "Checked", n: 1, f: y => n(y.checked) }, { h: "Passed", n: 1, f: y => n(y.passed) },
+    { h: "A test failed", n: 1, f: y => y.failed ? `<a href="#sw:${y.year}:failed">${n(y.failed)}</a>` : "0" },
+    { h: "Not in the Lifeboat", n: 1, f: y => y.missing ? `<a href="#sw:${y.year}:missing">${n(y.missing)}</a> <span class="muted small">${pct(y.missing, y.checked)}</span>` : "0" }], yrs);
+  const gapYears = new Set(yrs.filter(y => y.missing >= 50).map(y => y.year));   // a year with a real gap, not a stray item
+  stackbars("#sw-months", (X.months || []).filter(m => m.month && gapYears.has(m.year)).map(m => ({ label: `${m.year} ${MONTHS[m.month]}`, key: `${m.year}-${String(m.month).padStart(2, "0")}`,
+    v: { found: m.checked - m.missing, missing: m.missing } })), [["found", "var(--ok)", "in the Lifeboat"], ["missing", "var(--limit)", "not in the Lifeboat"]]);
+  stackbars("#sw-tests", (X.failures || []).map(f => ({ label: f.test, key: `test-${f.test}`, v: { failed: f.items } })), [["failed", "var(--warn)", "failed this test"]]);
+  table("#sw-runs", [{ h: "When", k: "at" }, { h: "Batch", f: r => esc(r.batch || "") }, { h: "Items", n: 1, f: r => n(r.items) },
+    { h: "Checked", n: 1, f: r => n(r.checked ?? 0) }, { h: "Unchanged", n: 1, f: r => n(r.carried_forward ?? 0) }, { h: "Passed", n: 1, f: r => n(r.passed) },
+    { h: "Time", n: 1, f: r => `${(r.seconds / 60).toFixed(1)} min` }, { h: "Run", f: r => `<span class="small">${esc(r.run_id)}</span>` }], X.runs || []);
+}
+const pct = (a, b) => b ? `${(100 * a / b).toFixed(b > 1000 ? 1 : 0)}%` : "";
+async function sweepDetail(key) {
+  const box = $("#sw-detail"); box.hidden = false; scrollTo(0, 0);
+  const [what, state] = key.split(":"), STATE = { missing: "not in the Lifeboat", failed: "in the Lifeboat, a test failed", problems: "not passed", passed: "passed" };
+  const label = what === "all" ? "Every year" : what.startsWith("test-") ? `Test "${what.slice(5)}"` : /^\d{4}-\d{2}$/.test(what) ? `${what.slice(0, 4)} ${MONTHS[+what.slice(5)]}` : what;
+  $("#sw-h").innerHTML = `<span class="crumbs small"><a href="#sweep">Item sweeps</a> &rsaquo;</span> ${esc(label)}: ${esc(STATE[state] || state)}`;
+  $("#sw-about").textContent = "Loading…"; $("#sw-owners").innerHTML = $("#sw-items").innerHTML = "";
+  const res = await fetch(`/api/v1/sweep_items/${encodeURIComponent(key)}?edition=${D.edition}`, { credentials: "same-origin" }).catch(() => null);
+  if (!res || !res.ok) { $("#sw-about").textContent = "Nothing to show for this."; return; }
+  const X = adopt(await res.json());
+  $("#sw-about").textContent = `${n(X.items.length)} items of ${n(X.owners.length)} owners, each item's latest check. The items CSV has each item's id, owner, year and what failed, to run through the backup again.`;
+  table("#sw-owners", [{ h: "Owner", w: 1, f: o => who(o.owner, "", false) }, { h: "Items", n: 1, f: o => n(o.items) },
+    { h: "Not in the Lifeboat", n: 1, f: o => n(o.missing || 0) }, { h: "A test failed", n: 1, f: o => n(o.failed || 0) }], X.owners);
+  table("#sw-items", [{ h: "Item", w: 1, f: x => `${itemLink(x.item_id, x.title)}<br><span class="muted small">${esc(x.item_type || "")}</span>` },
+    { h: "Owner", w: 1, f: x => who(x.owner, "", false) }, { h: "Created", k: "created" }, { h: "Result", f: x => esc(STATE[x.state] || x.state) },
+    { h: "Failed", w: 1, f: x => esc(x.failed_tests || "") }, { h: "Checked", k: "checked_at" }, { h: "", f: x => `<a href="#bk:${encodeURIComponent(x.item_id)}">backup check</a>` }], X.items);
+  $("#sw-csv").onclick = () => rowsCsv(`lifeboat-sweep_${key.replace(/[^\w-]+/g, "_")}_items.csv`, X.items);
+  $("#sw-ocsv").onclick = () => rowsCsv(`lifeboat-sweep_${key.replace(/[^\w-]+/g, "_")}_owners.csv`, X.owners);
+}
+/* The restore test plan (Dan, 7 December 2026, 2A: "include the matrix and the various things that we have tested and
+   will test in a page on the site"). Kept here, by set id only: who and what each set held is on its own page. */
+const CASES = [
+  { g: "One item", c: "One item of an owner not in Entra, restored to the owner", proves: "delete to the recycle bin, purge, restore from the Lifeboat, copy check", sets: ["20261207-test-delete-ebb20590", "20261207-test-delete-505f0014"], ok: 1 },
+  { g: "One item", c: "A web map whose layers work: restored, and it works as before", proves: "the works check before and after (kubernetes-config#258)", sets: ["20261207-test-delete-505f0014"], ok: 1 },
+  { g: "One item", c: "Restored to another account (a supervisor), --to user:", proves: "a folder named for the owner in that account; sharing as before", sets: ["20261207-test-delete-7d5d3afb"], ok: 1 },
+  { g: "One item", c: "Restored to the maintainer, --to me, with the command copied from the site", proves: "the site's restore commands; a file item (CSV)", sets: ["20261207-test-delete-56923448"], ok: 1 },
+  { g: "One item", c: "Restored again after its restored copy was deleted, --again", proves: "refused while a copy exists; allowed once it is gone", sets: ["20261207-test-delete-56923448"], ok: 1 },
+  { g: "One item", c: "A copy left with the administrator, given to its owner (give-back)", proves: "reassigning a restored copy", sets: ["20261207-test-delete-ebb20590", "20261207-test-delete-505f0014"], ok: 1 },
+  { g: "Items that depend on each other", c: "1. A web map and its hosted layer, deleted together and restored together", proves: "does the restored map draw from the restored layer? (nothing remaps the links yet: expected to fail)" },
+  { g: "Items that depend on each other", c: "2. The same pair, only one of them restored", proves: "the works check reports the broken link; restoring one item out of several" },
+  { g: "Item kinds", c: "3. A hosted feature layer with data, a view layer, an app (Dashboard, StoryMap, Experience)", proves: "each kind's restore and copy check" },
+  { g: "Whole users", c: "4. A deleted user's groups", proves: "what happens to the groups, and to the restored items' sharing" },
+  { g: "Whole users", c: "5. The account itself", proves: "its content to --to me and --to user:; --to owner refused" },
+  { g: "Destinations", c: "6. Every destination for every shape, some owners' accounts gone and some not", proves: "--to owner, me, user: and auto per owner in one set" },
+  { g: "Failures", c: "7. A whole-set restore where one item is refused or fails", proves: "the rest go on; the set's page shows what is left" },
+  { g: "Other operations", c: "8. Make-private and disable sets: undo one, undo the whole set", proves: "undo instead of restore" },
+  { g: "Shapes", c: "a) A whole user with all their content: restore part, then the rest", proves: "an account set" },
+  { g: "Shapes", c: "b) Several layers of one user: restore one, then the rest", proves: "part and whole of one owner" },
+  { g: "Shapes", c: "c) One layer each of several users: restore part, then the whole", proves: "part and whole across owners" },
+  { g: "Shapes", c: "d) Several users with all their content: restore part, then the whole", proves: "several account sets' worth in one" },
+  { g: "Shapes", c: "e) Several layers of several users: restore part, then the whole", proves: "the general case" },
+];
+function testedView() {
+  const done = CASES.filter(x => x.ok).length;
+  $("#ts-tiles").innerHTML = [["Passed", n(done), "tried for real"], ["To test", n(CASES.length - done), "before the first real set"]]
+    .map(([l, v, nn]) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("");
+  table("#ts-cases", [{ h: "Group", k: "g" }, { h: "Case", k: "c", w: 1 }, { h: "What it proves", k: "proves", w: 1 },
+    { h: "Status", f: x => x.ok ? '<span class="bk-ok">passed</span>' : '<span class="muted">to test</span>' },
+    { h: "Sets", f: x => (x.sets || []).map(id => `<a href="#set:${encodeURIComponent(id)}">${esc(id.replace("20261207-test-delete-", "test "))}</a>`).join("<br>") }], CASES);
+}
+const REDRAW = { sweep: () => sweepView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   $("#backup")?.classList.remove("bk-single");
   $("#removed")?.classList.remove("rd-single");
+  if (h.startsWith("sw:") && D.edition === "full") {
+    document.querySelectorAll("section.panel").forEach(s => { s.hidden = s.id !== "sweep"; });
+    document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#sweep"));
+    sweepView(h.slice(3)); return;
+  }
   if (h.startsWith("set:") && D.edition === "full") {
     document.querySelectorAll("section.panel").forEach(s => { s.hidden = s.id !== "removed"; });
     document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#removed"));

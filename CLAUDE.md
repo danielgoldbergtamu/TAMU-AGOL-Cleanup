@@ -208,6 +208,21 @@ image, checking a run) is in the private kubernetes-config repository, folder `1
   2026). Merging stays Dan's. Issue and PR comments are still shown to him before posting.
 - The page holds no data: it asks the site's API (`/api/v1/...`, `web/app.py`, `dashboard/queries.py`), which
   reads the read-only copy the daily job publishes. Check a view moved to the API against what it showed before.
+- **Navigation (Dan, 7 December 2026):**
+  - **Removal process:** How removal works, and Cases tested (the restore test matrix, by set id).
+  - **Removal:** Proposed removals, Review, Delete batch, Removals done.
+  - **AGOL Backups:** Backup check, and Item sweeps (`#sweep`).
+
+  Item sweeps (queries.py `sweep` and `sweep_items`) shows the Lifeboat sweep as of the newest run handed over:
+  - its place in the owner order, from `LIFEBOAT_Runs.batch` and `queue_size`, which the sweep passes to
+    `lifeboat_check.py --batch --queue-size`;
+  - each item's latest check by year, and by month for years with a gap;
+  - the failing tests;
+  - recent runs.
+
+  Every part drills down (`#sw:<year | year-month | test-name | all>:<missing | failed | problems | passed>`) to its
+  owners and items, with CSV downloads to send the Lifeboat team for re-copying ("so they can be re-run with the
+  backup tool again"). Dan wants to see the sweep's status there and no longer ask.
 - The daily job stops unless its AGOL account can only view (`tools/check_read_only.py`). Never widen
   `agol_db.READ_ONLY_PRIVILEGES` to let it run with more.
 - **The Entra lookup** still needs Dan's Microsoft sign-in, so it runs on his workstation **every Monday, before

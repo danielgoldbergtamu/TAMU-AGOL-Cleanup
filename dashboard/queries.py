@@ -836,5 +836,86 @@ def evidence(con, named, kind, key):
     return {"edition": "full", "kind": kind, **out}
 
 
-VIEWS = {"removals_done": removals_done, "students": students, "base": base, "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
-KEYED_VIEWS = {"account": account, "group": group, "scope": scope}   # /api/v1/<view>/<key>
+def sweep(con, named):
+    """The Lifeboat sweep's progress and results (Dan, 7 December 2026: "keep track of the sweep results in the site so
+    I can always know what the status is"), as of the newest run handed over: where it is in its owner order, each
+    item's latest check by year and by month, what fails, and its recent runs."""
+    if not named:
+        return None
+    if not has(con, "LIFEBOAT_Check"):
+        return {"edition": "full", "years": [], "months": [], "failures": [], "runs": [], "queue": None}
+    L = "(SELECT * FROM LIFEBOAT_Check QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1)"
+    restored = {y for (y,) in con.execute("SELECT DISTINCT year FROM LIFEBOAT_RestoredYears").fetchall()} if has(con, "LIFEBOAT_RestoredYears") else set()
+    years = rows(con, f"""SELECT backup_year AS year, COUNT(*) AS checked, COUNT(*) FILTER (WHERE passed) AS passed,
+        COUNT(*) FILTER (WHERE found = false) AS missing, COUNT(*) FILTER (WHERE found AND NOT passed) AS failed,
+        COUNT(DISTINCT lower(item_owner)) AS owners FROM {L} WHERE backup_year IS NOT NULL GROUP BY 1 ORDER BY 1""")
+    for y in years:
+        y["restored"] = y["year"] in restored
+    months = rows(con, f"""SELECT backup_year AS year, month(TRY_CAST(created AS TIMESTAMP)) AS month, COUNT(*) AS checked,
+        COUNT(*) FILTER (WHERE found = false) AS missing FROM {L}
+        WHERE backup_year IN (SELECT backup_year FROM {L} GROUP BY 1 HAVING COUNT(*) FILTER (WHERE found = false) > 0)
+        GROUP BY 1, 2 ORDER BY 1, 2""")
+    failures = rows(con, f"""SELECT trim(t) AS test, COUNT(*) AS items FROM (SELECT unnest(string_split(failed_tests, ',')) AS t FROM {L}
+        WHERE found AND NOT passed AND COALESCE(failed_tests, '') <> '') GROUP BY 1 ORDER BY 2 DESC""")
+    run_cols = columns_of(con, "LIFEBOAT_Runs") if has(con, "LIFEBOAT_Runs") else set()
+    runs, queue = [], None
+    if run_cols:
+        b = "batch" if "batch" in run_cols else "NULL::VARCHAR AS batch"
+        qs = "queue_size" if "queue_size" in run_cols else "NULL::INTEGER AS queue_size"
+        ck = "checked" if "checked" in run_cols else "NULL AS checked"
+        cf = "carried_forward" if "carried_forward" in run_cols else "NULL AS carried_forward"
+        runs = rows(con, f'SELECT run_id, "at", {b}, {qs}, items, passed, {ck}, {cf}, seconds FROM LIFEBOAT_Runs ORDER BY "at" DESC LIMIT 60')
+        for r_ in runs:
+            r_["at"] = str(r_["at"])[:16]
+        last = next((r_ for r_ in runs if (r_["batch"] or "").startswith("owners-") and r_["queue_size"]), None)
+        if last:
+            done = int(last["batch"].split("-")[2])
+            queue = {"done": done, "size": last["queue_size"], "batch": last["batch"], "at": last["at"]}
+    totals = rows(con, f"""SELECT COUNT(*) AS checked, COUNT(*) FILTER (WHERE passed) AS passed, COUNT(*) FILTER (WHERE found = false) AS missing,
+        COUNT(*) FILTER (WHERE found AND NOT passed) AS failed, COUNT(DISTINCT lower(item_owner)) AS owners, MAX(checked_at) AS newest FROM {L}""")[0]
+    totals["newest"] = str(totals["newest"] or "")[:16]
+    since = rows(con, f"""SELECT COUNT(*) AS n FROM LIFEBOAT_Check WHERE checked_at >= (SELECT MAX(checked_at) FROM LIFEBOAT_Check) - INTERVAL 24 HOUR""")[0]["n"]
+    return {"edition": "full", "totals": totals, "last_24h": since, "queue": queue, "years": years, "months": months,
+            "failures": failures, "runs": runs}
+
+
+VIEWS = {"sweep": sweep, "removals_done": removals_done, "students": students, "base": base, "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
+def sweep_items(con, named, key):
+    """The items and owners behind one part of the sweep page (Dan, 7 December 2026: "drill down into the backup and
+    sweep results to see which users and which items have failed", and export them "so they can be re-run with the
+    backup tool again"). key: <what>:<state>, what = all, a year (2018), a month (2018-02) or test-<name>; state =
+    missing (not in the Lifeboat), failed (found, a test failed), problems (both) or passed."""
+    if not named or not has(con, "LIFEBOAT_Check"):
+        return None
+    what, _, state = (key or "").partition(":")
+    cond = {"missing": "found = false", "failed": "found AND NOT passed", "problems": "NOT passed", "passed": "passed"}.get(state)
+    if cond is None:
+        return None
+    params = []
+    if what.startswith("test-"):
+        cond += " AND list_contains(list_transform(string_split(COALESCE(failed_tests, ''), ','), x -> trim(x)), ?)"
+        params.append(what[5:])
+    elif len(what) == 7 and what[4] == "-" and what[:4].isdigit() and what[5:].isdigit():
+        cond += " AND backup_year = ? AND month(TRY_CAST(created AS TIMESTAMP)) = ?"
+        params += [int(what[:4]), int(what[5:])]
+    elif what.isdigit():
+        cond += " AND backup_year = ?"
+        params.append(int(what))
+    elif what != "all":
+        return None
+    L = f"(SELECT * FROM LIFEBOAT_Check QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1) WHERE {cond}"
+    items = rows(con, f"""SELECT item_id, title, item_type, item_owner AS owner, CAST(created AS DATE) AS created, backup_year,
+        CASE WHEN passed THEN 'passed' WHEN found = false THEN 'missing' ELSE 'failed' END AS state, failed_tests,
+        CAST(checked_at AS VARCHAR) AS checked_at, run_id, agol_url, lifeboat_url FROM {L} ORDER BY lower(item_owner), created""", params)
+    for x in items:
+        x["created"], x["checked_at"] = str(x["created"] or ""), (x["checked_at"] or "")[:16]
+    owners = {}
+    for x in items:
+        o = owners.setdefault((x["owner"] or "").lower(), {"owner": x["owner"], "items": 0, "missing": 0, "failed": 0})
+        o["items"] += 1
+        o[x["state"]] = o.get(x["state"], 0) + 1
+    return {"edition": "full", "key": key, "items": items, "owners": sorted(owners.values(), key=lambda o: -o["items"]),
+            **lookups(con, [x["owner"] for x in items])}
+
+
+KEYED_VIEWS = {"account": account, "group": group, "scope": scope, "sweep_items": sweep_items}   # /api/v1/<view>/<key>

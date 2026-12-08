@@ -494,6 +494,8 @@ def main(argv=None):
                                      "owner order, 7 December 2026)")
     ap.add_argument("--items", help="only these items, comma-separated ids, whatever their year (the restore test, "
                                     "kubernetes-config#241); no account check is written")
+    ap.add_argument("--batch", help="the sweep's name for this run (owners-426-450, or a year), for the site's sweep page")
+    ap.add_argument("--queue-size", type=int, help="the accounts in the sweep's owner order this pass")
     ap.add_argument("--workers", type=int, default=int(os.environ.get("LIFEBOAT_WORKERS") or 8),
                     help="items checked at a time, each worker with its own sign-ins (kubernetes-config#256)")
     args = ap.parse_args(argv)
@@ -842,9 +844,14 @@ def main(argv=None):
                                                    "members": json.dumps((g or {}).get("members"))} for gid, g in a_groups.items()]), mode="append")
     total = time.perf_counter() - started
     timing = {k: round(v, 1) for k, v in T.s.most_common()}
+    if db.exists(con, "LIFEBOAT_Runs"):   # added 7 December 2026 (the site's sweep page): older databases lack them
+        con.execute("ALTER TABLE LIFEBOAT_Runs ADD COLUMN IF NOT EXISTS batch VARCHAR")
+        con.execute("ALTER TABLE LIFEBOAT_Runs ADD COLUMN IF NOT EXISTS queue_size INTEGER")
     db.write(con, "LIFEBOAT_Runs", pd.DataFrame([{"run_id": run_id, "at": now, "from_year": args.from_year, "to_year": args.to_year,
+                                                  "batch": args.batch, "queue_size": args.queue_size,
                                                   "items": len(agol_items), "passed": passed, "checked": checked, "carried_forward": reused,
-                                                  "check_version": CHECK_VERSION, "seconds": round(total, 1), "timing": json.dumps(timing)}]), mode="append")
+                                                  "check_version": CHECK_VERSION, "seconds": round(total, 1), "timing": json.dumps(timing)}]), mode="append",
+             types={"batch": "VARCHAR", "queue_size": "INTEGER"})
     latest = con.execute(f"SELECT item_id, backup_year, {', '.join(db.q(k) for k in TESTS)} FROM LIFEBOAT_Check "
                          "QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1").df()
     latest = latest[latest["backup_year"].between(args.from_year, args.to_year)]
