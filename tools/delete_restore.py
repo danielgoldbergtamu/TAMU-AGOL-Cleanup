@@ -168,10 +168,7 @@ def give_back(set_id, item_id, ledger_db, confirm, portals=None, to="auto"):
     if item is None:
         delete_live.refuse(f"the restored copy {new_id} is not in ArcGIS Online.")
     before = portals.where(item)
-    exists = portals.user_exists(owner)
-    if to == "owner" and not exists:
-        delete_live.refuse(f"{owner} no longer has an account; use --to me.")
-    dest_owner, dest_folder = (owner, None) if to == "owner" or (to == "auto" and exists) else (portals.me(), owner)
+    dest_owner, dest_folder, _ = destination(portals, owner, to)
     portals.place(item, dest_owner, dest_folder)
     after = portals.where(item)
     ok = (after[0] or "").lower() == dest_owner.lower() and (after[1] or "") == (dest_folder or "")
@@ -185,16 +182,41 @@ def give_back(set_id, item_id, ledger_db, confirm, portals=None, to="auto"):
     return ok
 
 
-DESTINATIONS = ("auto", "owner", "me")
+DESTINATIONS = ("auto", "owner", "me", "user:<account>")
+
+
+def check_to(to):
+    if to not in ("auto", "owner", "me") and not (to.startswith("user:") and to[5:].strip()):
+        raise SystemExit(f"--to is one of {', '.join(DESTINATIONS)}")
+
+
+def destination(portals, owner, to):
+    """(account, folder or None, words) for --to, or refused:
+    owner           the owner's account, root folder; refused if it no longer exists
+    me              the account running the restore, a folder named for the owner
+    user:<account>  another account (a supervisor who wants it, Dan, 7 December 2026), a folder named for the owner;
+                    refused if that account does not exist
+    auto            owner if the account still exists, otherwise me"""
+    import delete_live
+    check_to(to)
+    exists = portals.user_exists(owner)
+    if to == "owner" and not exists:
+        delete_live.refuse(f"{owner} no longer has an account; use --to me or --to user:<account>.")
+    if to.startswith("user:"):
+        other = to[5:].strip()
+        if not portals.user_exists(other):
+            delete_live.refuse(f"there is no account {other}; nothing was restored.")
+        return other, owner, f"{other}'s folder {owner}"
+    if to == "owner" or (to == "auto" and exists):
+        return owner, None, f"{owner}'s content"
+    me = portals.me()
+    return me, owner, f"{me}'s folder {owner}" + ("" if exists else f" ({owner} has no account)")
 
 
 def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir=None, to="auto"):
     """Restores one item this ledger deleted. Returns the result rows.
-    to (Dan, 7 December 2026, chosen at run time): "owner", the owner's account (root folder), refused if it no longer
-    exists; "me", the account running the restore, in a folder named for the owner (an owner whose account is gone
-    cannot have it back); "auto", the owner if the account still exists, otherwise "me"."""
-    if to not in DESTINATIONS:
-        raise SystemExit(f"--to is one of {', '.join(DESTINATIONS)}")
+    to (Dan, 7 December 2026, chosen at run time): see destination()."""
+    check_to(to)
     import delete_live
     from delete_ledger import connect
     now = now or datetime.datetime.now()
@@ -220,11 +242,7 @@ def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir
         portals = Portals(db.agol_gis(personal=True), lifeboat_check.lifeboat_gis())
     if portals.in_agol(item_id):
         delete_live.refuse(f"{item_id} is in ArcGIS Online (perhaps restored from the recycle bin); nothing to restore.")
-    exists = portals.user_exists(owner)
-    if to == "owner" and not exists:
-        delete_live.refuse(f"{owner} no longer has an account; restore with --to me (a folder named {owner} in your content).")
-    dest_owner, dest_folder = (owner, None) if to == "owner" or (to == "auto" and exists) else (portals.me(), owner)
-    where_to = f"{owner}'s content" if dest_folder is None else f"{dest_owner}'s folder {dest_folder}" + ("" if exists else f" ({owner} has no account)")
+    dest_owner, dest_folder, where_to = destination(portals, owner, to)
     run_id = f"{now:%Y%m%d-%H%M%S}-restore"
     out_dir = out_dir or os.path.join(db.reports_dir(), "runs", run_id)
     os.makedirs(out_dir, exist_ok=True)

@@ -396,6 +396,19 @@ def main():
     c = duckdb.connect(ledger)
     c.execute("DELETE FROM DELETE_Restore WHERE passed")   # so the restores below are not refused as done already
     c.close()
+    # --to user:<account> (a supervisor who wants it): that account, a folder named for the owner
+    p_sup = P()
+    r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=p_sup, now=NOW, out_dir=tmp, to="user:chief_tamu"))
+    assert p_sup.placed == ("chief_tamu", "boss") and r[("own1", "restore-check")][0] == "passed", r
+    c = duckdb.connect(ledger)
+    c.execute("DELETE FROM DELETE_Restore WHERE passed")
+    c.close()
+    for bad in ("onwer", "user:"):
+        try:
+            delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P(), now=NOW, out_dir=tmp, to=bad)
+            raise AssertionError("not refused")
+        except SystemExit as e:
+            assert "--to is one of" in str(e), e
     try:
         delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P(owner_exists=False), now=NOW, out_dir=tmp, to="owner")
         raise AssertionError("not refused")

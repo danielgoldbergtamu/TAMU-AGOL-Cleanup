@@ -394,15 +394,16 @@ def main(argv=None):
     r_.add_argument("--set", required=True)
     r_.add_argument("--item", required=True, help="the deleted item's id")
     r_.add_argument("--confirm", required=True, help="the set id again")
-    r_.add_argument("--to", choices=("auto", "owner", "me"), default="auto",
-                    help="owner: the owner's account; me: your account, in a folder named for the owner; auto (default): "
-                         "the owner if the account still exists, otherwise me")
+    r_.add_argument("--to", default="auto",
+                    help="owner: the owner's account; me: your account, in a folder named for the owner; user:<account>: "
+                         "another account (a supervisor), in a folder named for the owner; auto (default): the owner if "
+                         "the account still exists, otherwise me")
     g_ = sub.add_parser("give-back", help="give a restored copy left in the administrator's content to its owner: ONLY on "
                                           "the maintainer's go-ahead in chat")
     g_.add_argument("--set", required=True)
     g_.add_argument("--item", required=True, help="the deleted item's id (its restored copy is found in DELETE_Restore)")
     g_.add_argument("--confirm", required=True, help="the set id again")
-    g_.add_argument("--to", choices=("auto", "owner", "me"), default="auto", help="as for restore")
+    g_.add_argument("--to", default="auto", help="as for restore: owner, me, user:<account> or auto")
     sub.add_parser("list", help="the recorded sets")
     args = ap.parse_args(argv)
     run = {"new-set": new_set, "dry-run": dry_run, "live": live, "undo": undo, "restore": restore, "give-back": give_back, "list": list_sets}[args.cmd]

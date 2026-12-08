@@ -99,6 +99,8 @@ chosen at run time** (Dan, 7 December 2026), with `--to`:
 - `owner`: the owner's account, root folder. Refused if the account no longer exists.
 - `me`: the account running the restore, in a folder named for the owner, created if missing. "If the original user
   gets deleted, it will not be possible to put the content back into their account."
+- `user:<account>`: another account, such as a supervisor who wants the content ("in the case that their supervisor
+  wants it"), in a folder named for the owner. Refused if that account does not exist.
 - `auto` (the default): `owner` if the account still exists, otherwise `me`.
 
 The restore-check's "owner" test checks the account and the folder. `delete_ledger.py give-back --set <id> --item
