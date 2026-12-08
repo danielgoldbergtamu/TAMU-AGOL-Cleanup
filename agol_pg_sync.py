@@ -102,10 +102,12 @@ def attach(con):
     con.execute("ATTACH '' AS pg (TYPE postgres)")   # libpq reads PGHOST, PGDATABASE, PGUSER, PGPASSWORD
 
 
-def sync(con, source="job", schema="public", only=None, force=False, target="pg", quiet=False, catalog=None):
+def sync(con, source="job", schema="public", only=None, force=False, target="pg", quiet=False, catalog=None, exclude=()):
     """Copies into Postgres (schema) every table of con's own database that changed since its last copy; only: just
     these tables; force: every table, changed or not. con: a writable DuckDB connection to the writer's database (or,
-    with catalog, a writable one with that database attached, e.g. read-only, as tools/pg_load.py does).
+    with catalog, a writable one with that database attached, e.g. read-only, as tools/pg_load.py does). exclude:
+    tables never copied, and dropped from Postgres if an earlier copy put them there (a large working table nothing
+    else reads: the sweep's LIFEBOAT_Items, 8 December 2026, whose 4.8 million rows took 73 s after every batch).
     target: an attached catalog to copy into instead of attaching Postgres (the tests, with a DuckDB file standing in).
     Returns {"copied": [...], "same": n, "dropped": [...], "failed": [...], "seconds": s}; never raises."""
     out = {"copied": [], "same": 0, "dropped": [], "failed": [], "seconds": 0.0}
@@ -148,7 +150,7 @@ def sync(con, source="job", schema="public", only=None, force=False, target="pg"
         where = f"{q(target)}.{s}"
         known = {r[0]: r[1] for r in con.execute(f"SELECT table_name, fingerprint || '|' || columns FROM {where}._pg_sync "
                                                  "WHERE source = ?", [source]).fetchall()}
-        names = tables(con, catalog)
+        names = [n for n in tables(con, catalog) if n not in exclude]
         todo = [n for n in names if not only or n in only]
         code = os.environ.get("AGOL_CODE_VERSION", "")
 
@@ -185,8 +187,9 @@ def sync(con, source="job", schema="public", only=None, force=False, target="pg"
             except Exception as e:
                 out["failed"].append(f"{name} ({str(e)[:160]})")
                 log(name, rows, time.time() - t1, f"failed: {str(e)[:300]}")
-        if not only:
-            for name in sorted(set(known) - set(names)):   # gone from DuckDB: gone from Postgres
+        gone = set(known) - set(names) if not only else set(known) & set(exclude)
+        if gone:
+            for name in sorted(gone):   # gone from DuckDB, or excluded: gone from Postgres
                 try:
                     run(f"DROP TABLE IF EXISTS {s}.{q(name)};\n"
                         f"DELETE FROM {s}._pg_sync WHERE source = {lit(source)} AND table_name = {lit(name)}")

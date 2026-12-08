@@ -59,6 +59,11 @@ def scenario(con, target, schema, rows_of):
     assert r["dropped"] == ["b"] and not r["failed"], r
     r = ps.sync(con, force=True, **kw)
     assert sorted(r["copied"]) == ["a", "we ird-#"], r                         # force: all, changed or not
+    r = ps.sync(con, exclude=("a",), **kw)
+    assert r["dropped"] == ["a"] and r["copied"] == [] and rows_of("we ird-#") == 1, r   # excluded: dropped there
+    r = ps.sync(con, exclude=("a",), **kw)
+    assert r["dropped"] == [] and r["copied"] == [] and r["same"] == 1, r      # and not copied again
+    assert ps.sync(con, **kw)["copied"] == ["a"]                               # included again: copied
 
 
 def stand_in():
@@ -68,7 +73,7 @@ def stand_in():
     scenario(con, "standin", "main", lambda n: con.execute(f"SELECT COUNT(*) FROM standin.main.{ps.q(n)}").fetchone()[0])
     assert not ps.tables(con, "standin").count("a__sync")                      # no temporary table left behind
     log = con.execute("SELECT outcome, COUNT(*) FROM standin.main._pg_sync_log GROUP BY 1 ORDER BY 1").fetchall()
-    assert dict(log)["copied"] >= 8 and dict(log)["dropped"] == 1, log
+    assert dict(log)["copied"] >= 8 and dict(log)["dropped"] == 2, log
     # the copy of a read-only database (tools/pg_load.py): attached under another name, read from with catalog=
     con.close()
     ro = duckdb.connect()
@@ -101,7 +106,7 @@ def with_postgres():
     left = admin.execute("SELECT COUNT(*) FROM pg_tables WHERE tablename LIKE '%\\_\\_sync'").fetchone()[0]
     assert left == 0, "a temporary table was left behind"
     log = dict(admin.execute("SELECT outcome, COUNT(*) FROM synctest._pg_sync_log GROUP BY 1").fetchall())
-    assert log.get("copied", 0) >= 8 and log.get("dropped") == 1 and not any(k.startswith("failed") for k in log), log
+    assert log.get("copied", 0) >= 8 and log.get("dropped") == 2 and not any(k.startswith("failed") for k in log), log
     # Postgres not answering: the writer is told nothing and carries on
     os.environ["PGPORT"] = "1"
     r = ps.sync(con, schema="synctest", quiet=True)

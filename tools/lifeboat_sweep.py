@@ -117,6 +117,12 @@ def run_and_hand_over(args, label, check_args):
     return checked, items
 
 
+# the sweep's own working list, never copied: the Lifeboat's item list, one row per item per run (4.8 million rows on
+# 8 December 2026, 73 s to copy after every batch of under 2 minutes); nothing outside the sweep reads it, and the
+# hand-over does not carry it
+SWEEP_ONLY = ("LIFEBOAT_Items",)
+
+
 def to_postgres(args):
     """The sweep's own tables, copied into Postgres schema sweep after each batch (kubernetes-config#289 phase 3,
     D-0180), apart from the job database's (which has its own LIFEBOAT_* tables, from the hand-over). The hand-over
@@ -125,7 +131,7 @@ def to_postgres(args):
     if not agol_pg.configured():
         return
     with duckdb.connect(args.db) as c:
-        r = agol_pg_sync.sync(c, source="sweep", schema="sweep", quiet=True)
+        r = agol_pg_sync.sync(c, source="sweep", schema="sweep", quiet=True, exclude=SWEEP_ONLY)
     log(f"postgres: {len(r['copied'])} table(s) copied, {r['same']} unchanged, {r['seconds']} s"
         + (f"; FAILED: {'; '.join(r['failed'])}" if r["failed"] else ""))
 
