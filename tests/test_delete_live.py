@@ -428,6 +428,12 @@ def main():
             raise AssertionError("not refused")
         except SystemExit as e:
             assert msg in str(e), e
+    # --all leaves out a deleted account (an account set records it with result deleted): only items are restored
+    c = duckdb.connect(ledger)
+    c.execute("INSERT INTO DELETE_Action BY NAME SELECT ? AS set_id, 'acct-run' AS run_id, 'live' AS phase, 'account' AS target_kind, "
+              "'boss' AS target_id, 'boss' AS owner, 'delete' AS action, 'deleted' AS result, ? AS acted_at", [sid_own, NOW])
+    assert delete_restore.deleted_items(c, sid_own) == [], delete_restore.deleted_items(c, sid_own)
+    c.close()
     # --all (Dan, 7 December 2026): the whole set; own1 is restored already, so nothing is left
     try:
         delete_restore.restore_set(sid_own, ledger, sid_own, portals=P(), now=NOW, out_dir=tmp)

@@ -221,8 +221,9 @@ def destination(portals, owner, to):
 def deleted_items(con, set_id):
     """The items a set's live runs deleted that have no restored copy whose check passed, oldest delete first."""
     con.execute(RESTORE_SCHEMA)
+    # items only: an account set also records its deleted groups and the account, which are not restored from here
     return [r[0] for r in con.execute("""SELECT target_id FROM DELETE_Action WHERE set_id = ? AND phase = 'live' AND result = 'deleted'
-        AND target_id NOT IN (SELECT item_id FROM DELETE_Restore WHERE set_id = ? AND passed)
+        AND target_kind = 'item' AND target_id NOT IN (SELECT item_id FROM DELETE_Restore WHERE set_id = ? AND passed)
         GROUP BY target_id ORDER BY MIN(acted_at), target_id""", [set_id, set_id]).fetchall()]
 
 
