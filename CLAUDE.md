@@ -55,7 +55,10 @@ These come from the project's experience and are not optional:
    - **fully backed up**: the Lifeboat account check is complete (every item confirmed, every group it owns in the
      Lifeboat), rerun just before the live run;
    - **nobody current depends on it**: no item of a current owner uses its items, and none of its items is shared to
-     a group with a current member.
+     a group with a current member. Uses come from the org-wide dependency map (`AGOL_ItemDeps`,
+     `tools/dependency_map.py`, a daily step since 8 December 2026: ids, service addresses and registered relations
+     of every item) as well as the sweep (kubernetes-config#279). Until its first full build is done (about a week),
+     Dan checks each set has no address outside TAMU (his 1B of 8 December 2026).
 
    **"Not identified" is not "not in Entra"** (Dan, 7 December 2026: "I cannot have errors in the not in entra field").
    An ArcGIS login whose only address is outside TAMU (a gmail address, say) can only be searched by that address,

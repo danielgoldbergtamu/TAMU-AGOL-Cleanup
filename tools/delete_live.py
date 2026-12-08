@@ -88,6 +88,15 @@ class Facts:
                 self.item_groups[iid] = json.loads(gids) if gids else []
                 for d in (json.loads(detail or "{}").get("depends_on") or []):
                     self.used_by.setdefault(d, []).append(iid)
+        # the org-wide dependency map (tools/dependency_map.py, kubernetes-config#279): every item, not only those the
+        # sweep reached with a Lifeboat copy, and links by service address and registered relationships too
+        if "AGOL_ItemDeps" in tabs:
+            for iid, d in con.execute("SELECT DISTINCT item_id, depends_on FROM AGOL_ItemDeps").fetchall():
+                if iid not in self.used_by.setdefault(d, []):
+                    self.used_by[d].append(iid)
+        if "DASH_Item" in tabs:   # each item's owner now, for the items the sweep has not checked
+            for iid, owner in con.execute("SELECT item_id, owner FROM DASH_Item").fetchall():
+                self.item_owner.setdefault(iid, owner)
         self.group_members = {}
         if "AGOL_Group" in tabs:
             for gid, members in con.execute("SELECT group_id, members FROM AGOL_Group "

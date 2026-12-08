@@ -1,0 +1,51 @@
+"""Tests of the org-wide dependency map (tools/dependency_map.py) and the delete gate reading it (kubernetes-config#279).
+Made-up ids and example.com addresses; nothing signs in. Run: python tests/test_dependency_map.py"""
+import os
+import sys
+import tempfile
+
+import duckdb
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+A, B, C, M = "a" * 32, "b" * 32, "c" * 32, "d" * 32
+
+
+def main():
+    import dependency_map as dm
+
+    # addresses: case, http, trailing slash and layer number do not matter
+    svc = "https://services.example.com/x/arcgis/rest/services/Roads/FeatureServer"   # leak-check: allow
+    assert dm.norm_url(svc.upper().replace("HTTPS", "http") + "/3/") == dm.norm_url(svc)
+    catalog, by_url = {A, B, C}, {dm.norm_url(svc): C}
+    text = f'{{"layers": [{{"itemId": "{A}"}}, {{"url": "{svc}/0"}}], "self": "{M}", "other": "{"e" * 32}"}}'
+    links = dm.links_of(text, M, catalog, by_url)
+    assert links == [(A, "id"), (C, "address")], links   # not itself, not an id outside the catalog
+    # an address whose item is already named by id is not counted twice
+    assert dm.links_of(f'"{C}" "{svc}"', M, catalog, by_url) == [(C, "id")]
+
+    # the delete gate: a current owner's map that uses a layer only by its address is seen through the map
+    tmp = tempfile.mkdtemp()
+    serve = os.path.join(tmp, "serve.duckdb")
+    con = duckdb.connect(serve)
+    con.execute("CREATE TABLE DASH_Account (key VARCHAR, user VARCHAR, email VARCHAR, classification VARCHAR, status VARCHAR, "
+                "supervisor VARCHAR, protected VARCHAR, last_login VARCHAR, joined VARCHAR)")
+    con.execute("INSERT INTO DASH_Account VALUES ('cur', 'cur', 'cur@example.com', 'current', 'kept', '', '', '2026-12-01', '2020-01-01'),"
+                "('gone', 'gone', 'gone@example.com', 'not in Entra', 'flagged', '', '', '2018-01-01', '2015-01-01')")   # leak-check: allow
+    con.execute("CREATE TABLE DASH_Item (item_id VARCHAR, owner VARCHAR)")
+    con.execute(f"INSERT INTO DASH_Item VALUES ('{M}', 'cur'), ('{C}', 'gone')")
+    con.execute("CREATE TABLE AGOL_ItemDeps (item_id VARCHAR, depends_on VARCHAR, via VARCHAR, read_at TIMESTAMP)")
+    con.execute(f"INSERT INTO AGOL_ItemDeps VALUES ('{M}', '{C}', 'address', now())")
+    con.close()
+    from tools import delete_live
+    facts = delete_live.Facts(serve)
+    assert facts.used_by.get(C) == [M], facts.used_by
+    why = delete_live.current_dependents([C], {}, facts)
+    assert why and M in why[0], why
+    print("dependency map: all tests passed")
+
+
+if __name__ == "__main__":
+    main()
