@@ -488,9 +488,10 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
         <input id="rd-user" placeholder="account, e.g. someone_tamu" hidden></div>
       <p><b>Whole set</b> (<span id="rd-left"></span>) <button type="button" id="rd-copy-all">Copy</button></p><pre class="small" id="rd-cmd-all" style="white-space:pre-wrap"></pre></div>
     <div class="tw" id="rd-targets"></div>
-    <h4>Each run in full</h4>
-    <div class="selbar"><label>Run <select id="rd-run"></select></label><button type="button" id="rd-csv">Download CSV of this run</button><a class="pill fbtn" id="rd-evidence" href="#">Download the set's evidence (CSV)</a></div>
-    <div class="tw" id="rd-actions"></div></div>
+    <h4>Every run, in order</h4>
+    <p class="note small">Everything the tool recorded for this set, oldest first: each run's own rows, as written at the time.</p>
+    <div class="selbar"><button type="button" id="rd-csv">Download CSV of every run</button><a class="pill fbtn" id="rd-evidence" href="#">Download the set's evidence (CSV)</a></div>
+    <div id="rd-actions"></div></div>
 </section>
 
 <section class="panel stack" id="runs">
@@ -1201,19 +1202,24 @@ async function removedView(open) {
     $("#rd-copy-all").onclick = e => { if ($("#rd-to").value === "user" && !$("#rd-user").value.trim()) return alert("Type the account first."); copy(cmd("--all"), e.target); };
     $("#rd-targets").onclick = e => { const id = e.target?.dataset?.restore; if (!id) return;
       if ($("#rd-to").value === "user" && !$("#rd-user").value.trim()) return alert("Type the account first."); copy(cmd(`--item ${id}`), e.target); };
-    $("#rd-run").innerHTML = s.runs.map(r => `<option value="${esc(r.run_id)}">${esc(r.phase)} ${esc(r.at)}</option>`).join("");
-    const draw = () => {
-      const rows = acts.filter(a => a.run_id === $("#rd-run").value);
-      table("#rd-actions", [{ h: s.kind === "items" ? "Item" : "Account", w: 1, f: a => a.target_kind === "item" ? itemLink(a.target_id, a.title) : who(a.owner) },
-        ...(s.kind === "items" ? [{ h: "Owner", w: 1, f: a => who(a.owner, "", false) }, { h: "Type", k: "item_type" }] : []),
-        { h: "Lifeboat", k: "lifeboat_state" }, { h: "Action", f: a => pill(a.action) }, { h: "Why", k: "message", w: 1 }, { h: "Result", k: "result" },
-        ...((s.operation || "delete") !== "delete" ? [{ h: "Before (for undo)", w: 1, f: a => { try { const b = JSON.parse(a.before_state || "null"); return !b ? "" : "access" in b
-          ? `${esc(b.access)}${b.groups && b.groups.length ? `, ${n(b.groups.length)} group${b.groups.length === 1 ? "" : "s"}` : ""}` : b.disabled ? "disabled" : "enabled"; } catch (e) { return ""; } } }] : []),
-        { h: "Feature", n: 1, f: a => gb(a.feature_gb) }, { h: "File", n: 1, f: a => gb(a.file_gb) }], rows);
-      $("#rd-evidence").href = `/api/v1/evidence/set/${encodeURIComponent(s.set_id)}?format=csv`;
-      $("#rd-csv").onclick = () => rowsCsv(`deletion-ledger_${s.set_id}_${$("#rd-run").value}.csv`, rows.map(a => ({ ...a, reason_code: s.reason_code, reason: s.reason_text })));
-    };
-    $("#rd-run").onchange = draw; draw();
+    // every run stacked, oldest first, in place of a drop-down that showed one at a time (Dan, 7 December 2026: "show the
+    // history of the run chronologically rather than having a selection box")
+    const STEP = { "dry-run": "Dry run", live: s.kind === "items" && (s.operation || "delete") === "delete" ? "Delete" : "Live run", undo: "Undo",
+                   restore: "Restore", "restore-check": "Restore check", "works-check": "Works check", "give-back": "Give back" };
+    const cols = [{ h: s.kind === "items" ? "Item" : "Account", w: 1, f: a => a.target_kind === "item" ? itemLink(a.target_id, a.title) : who(a.owner) },
+      ...(s.kind === "items" ? [{ h: "Owner", w: 1, f: a => who(a.owner, "", false) }, { h: "Type", k: "item_type" }] : []),
+      { h: "Step", f: a => esc(STEP[a.phase] || a.phase) }, { h: "Lifeboat", k: "lifeboat_state" }, { h: "Action", f: a => pill(a.action) }, { h: "Why", k: "message", w: 1 }, { h: "Result", k: "result" },
+      ...((s.operation || "delete") !== "delete" ? [{ h: "Before (for undo)", w: 1, f: a => { try { const b = JSON.parse(a.before_state || "null"); return !b ? "" : "access" in b
+        ? `${esc(b.access)}${b.groups && b.groups.length ? `, ${n(b.groups.length)} group${b.groups.length === 1 ? "" : "s"}` : ""}` : b.disabled ? "disabled" : "enabled"; } catch (e) { return ""; } } }] : []),
+      { h: "Feature", n: 1, f: a => gb(a.feature_gb) }, { h: "File", n: 1, f: a => gb(a.file_gb) }];
+    const runs = [...s.runs].sort((x, y) => x.at < y.at ? -1 : x.at > y.at ? 1 : 0);
+    $("#rd-actions").innerHTML = runs.map((r, i) => {
+      const steps = [...new Set(acts.filter(a => a.run_id === r.run_id).reverse().map(a => STEP[a.phase] || a.phase))];
+      return `<h5>${i + 1}. ${esc(steps.join(", "))} <span class="muted small">${esc(r.at)} &middot; run ${esc(r.run_id)}</span></h5><div class="tw" id="rd-run-${i}"></div>`; }).join("")
+      || '<p class="muted">No run recorded yet.</p>';
+    runs.forEach((r, i) => table(`#rd-run-${i}`, cols, acts.filter(a => a.run_id === r.run_id).reverse()));
+    $("#rd-evidence").href = `/api/v1/evidence/set/${encodeURIComponent(s.set_id)}?format=csv`;
+    $("#rd-csv").onclick = () => rowsCsv(`deletion-ledger_${s.set_id}.csv`, [...acts].reverse().map(a => ({ ...a, reason_code: s.reason_code, reason: s.reason_text })));
   };
   table("#rd-sets", [{ h: "Set", f: s => `<a href="#set:${encodeURIComponent(s.set_id)}">${esc(s.set_id)}</a>` },
     { h: "Operation", f: s => pill(OPNAME[s.operation || "delete"]) }, { h: "Recorded", k: "created_at" },
