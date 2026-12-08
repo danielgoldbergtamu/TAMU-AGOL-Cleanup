@@ -126,7 +126,7 @@ STATUS_CHANGES = """
 CREATE TABLE {S}.status_changes AS
 WITH latest AS (
     SELECT s.* FROM {J}.snap_memberstatus s
-    WHERE s.run_id = (SELECT MAX(x.run_id) FROM {J}.snap_memberstatus x WHERE x.as_of = s.as_of)),
+    JOIN (SELECT as_of, MAX(run_id) AS run_id FROM {J}.snap_memberstatus GROUP BY as_of) m ON m.as_of = s.as_of AND m.run_id = s.run_id),
 ordered AS (
     SELECT s.*,
            LAG(as_of)            OVER w AS prev_as_of,
@@ -151,7 +151,7 @@ WITH captured AS (
     WHERE s.dir_found IS NOT NULL),
 latest AS (
     SELECT c.* FROM captured c
-    WHERE c.run_id = (SELECT MAX(x.run_id) FROM captured x WHERE x.captured_on = c.captured_on)),
+    JOIN (SELECT captured_on, MAX(run_id) AS run_id FROM captured GROUP BY captured_on) m ON m.captured_on = c.captured_on AND m.run_id = c.run_id),
 ordered AS (
     SELECT l.*,
            LAG(captured_on)        OVER w AS prev_captured_on,
