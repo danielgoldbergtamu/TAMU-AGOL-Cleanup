@@ -163,6 +163,13 @@ Run Python with ArcGIS Pro's interpreter (`arcgispro-py3`), which has `arcgis`. 
 with Pro's own sign-in on their own: `agol_db.agol_gis()` refuses without the service account's settings, and
 only a tool run deliberately may ask for the administrator sign-in (`personal=True`).
 
+**ArcGIS Online gets only a little parallel; the Lifeboat can take a lot** (Dan, 7 December 2026: "We cannot slam AGOL
+with parallel queries since they will ban us, but we can slam the lifeboat server", then "we can run a bit of parallel
+against AGOL, just not full blown"). In `tools/lifeboat_check.py` every request to an arcgis.com address passes one
+gate, `AGOL_AT_ONCE` (default 2), whatever the number of workers. Never raise it far, and keep any new parallel code
+behind the same gate. **And never ask the same thing twice** ("If there are any duplicate queries at all, we are doing
+it wrong"): keep an answer once read (kubernetes-config#260).
+
 ## The hosted site
 
 The dashboard runs on the GeoServices Kubernetes cluster at `https://agol-cleanup.geoservices.tamu.edu/`, TAMU

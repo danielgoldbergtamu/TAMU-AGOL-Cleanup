@@ -171,6 +171,7 @@ def dry_run(args):
             return dry_run_op(args, con, s[2], kind, rows, protected, now, run_id)
         paths = path_of(kind, rows, args.serve, con, now.date()) if args.serve else {}
         held = delete_live.Facts(args.serve).hold if args.serve else (lambda _: None)
+        works = works_picture(con, args.set, run_id, kind)
         out = []
         for r_ in rows:
             tid, title, owner, typ, state, action, why = plan(kind, r_, protected)
@@ -186,12 +187,39 @@ def dry_run(args):
                 why += f"; normal path ({note})"
             elif action == "would delete" and path == "unreachable":
                 why += "; unreachable owner: no week, no notice"
+            if action in ("would delete", "would make private"):
+                why += works(tid)
             out.append([args.set, run_id, "dry-run", kind[:-1], tid, title, owner, typ, num(r_.get("feature_gb")), num(r_.get("file_gb")),
                         state, action, "not run (dry run)", why, now, path, None, None])
         con.executemany(f"INSERT INTO DELETE_Action ({', '.join(delete_live.ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(delete_live.ACTION_COLUMNS))})", out)
     would = sum(1 for o in out if o[11] in ("would delete", "would make private"))
     print(f"Dry run {run_id} of set {args.set}: {sum(1 for o in out if o[11] == 'would delete')} would be deleted now, "
           f"{sum(1 for o in out if o[11] == 'would make private')} made private first, {len(out) - would} skipped. Nothing was deleted.")
+
+
+def works_picture(con, set_id, run_id, kind):
+    """For an item set: a function that checks an item works now and records the picture in DELETE_Works, to compare
+    with after a restore (kubernetes-config#258: Dan, 7 December 2026, "I probably should have tested that the map
+    displayed before we deleted it"). Read-only, as the service account. Returns the text for the dry run's message."""
+    if kind != "items":
+        return lambda _: ""
+    import item_works
+    gis = []
+
+    def check(item_id):
+        try:
+            if not gis:
+                gis.append(db.agol_gis())
+            item = gis[0].content.get(item_id)
+            if item is None:
+                return "; works check: not found in ArcGIS Online"
+            res = item_works.check(gis[0], item)
+            item_works.record(con, set_id, run_id, "dry-run", item_id, item_id, res)
+            print(f"  {item_id}: {res['summary']}", flush=True)
+            return f"; before the delete, {res['summary']}"
+        except Exception as e:
+            return f"; works check failed: {str(e)[:200]}"
+    return check
 
 
 def dry_run_op(args, con, operation, kind, rows, protected, now, run_id):

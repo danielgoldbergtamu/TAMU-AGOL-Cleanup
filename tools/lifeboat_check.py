@@ -54,6 +54,19 @@ Usage (ArcGIS Pro clone Python):
     python tools/lifeboat_check.py --from-year 2010 --to-year 2013
     python tools/lifeboat_check.py --items <item id>,<item id>        # given items, any year (the restore test)
     python tools/lifeboat_check.py --owners <account>                 # one account, every year, with its account check
+    --workers N (or LIFEBOAT_WORKERS; default 8): items checked N at a time, each worker with its own two sign-ins.
+    ArcGIS Online is still asked one request at a time, whatever N is (Dan, 7 December 2026: "We cannot slam AGOL
+    with parallel queries since they will ban us, but we can slam the lifeboat server"): every request to an
+    arcgis.com address passes one gate (AGOL_AT_ONCE, default 2: Dan then allowed "a bit of parallel against AGOL,
+    just not full blown"). The workers overlap the Lifeboat's requests with
+    ArcGIS Online's and with each other.
+
+Nothing is asked twice (Dan, 7 December 2026: "If there are any duplicate queries at all, we are doing it wrong";
+kubernetes-config#256, #260): an item's size and content status come from the search that listed it (reading them
+from the library's Item fetched the item, its owner and the organization's roles again, for every item); the
+Lifeboat's item and group lists are read once and kept for LIST_MAX_AGE (an item copied since is looked up by id);
+group members and whether an item is this organization's are kept in the database (ArcGIS Online group members for
+AGOL_GROUP_MAX_AGE); and each answer is fetched by one worker only, the others waiting for it.
 """
 import argparse
 import collections
@@ -63,8 +76,10 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pandas as pd
 
@@ -92,13 +107,15 @@ class Timer:
     """Seconds spent in each step, for the run's summary (8 November 2026, Dan asked what takes the time)."""
     def __init__(self):
         self.s = collections.Counter()
+        self.lock = threading.Lock()
 
     def __call__(self, step, fn, *a, **k):
         t = time.perf_counter()
         try:
             return fn(*a, **k)
         finally:
-            self.s[step] += time.perf_counter() - t
+            with self.lock:   # with workers, the seconds of all of them added up
+                self.s[step] += time.perf_counter() - t
 
 
 T = Timer()
@@ -160,8 +177,87 @@ def search_all(gis, query, start=0, end=None, as_dict=False):
         raise RuntimeError(f"search returned {len(found)} of {total} items ({q_}), three times; nothing was checked")
     if as_dict:
         return found
+    return [as_item(gis, r) for r in found]
+
+
+def as_item(gis, rec):
+    """An Item from a search record, the record kept: reading size or content status from the Item itself fetches the
+    item again, with its owner's profile and the organization's roles (3 requests, 0.47 s an item; #260)."""
     from arcgis.gis import Item
-    return [Item(gis, r["id"], r) for r in found]
+    it = Item(gis, rec["id"], rec)
+    it._rec = rec
+    return it
+
+
+LIST_MAX_AGE = 6 * 3600            # seconds the Lifeboat's item and group lists are kept between runs (the sweep)
+AGOL_GROUP_MAX_AGE = 24 * 3600     # seconds an ArcGIS Online group's members, once read, are used again
+_lists = {}                        # the Lifeboat lists, kept in this process (the sweep calls main() batch after batch)
+_flight = {}                       # key -> lock: one fetch per answer, the other workers wait for it
+_flight_lock = threading.Lock()
+
+
+def once(cache, key, fn):
+    """cache[key], fetched by fn() if missing, and by one thread only."""
+    if key in cache:
+        return cache[key]
+    with _flight_lock:
+        lock = _flight.setdefault((id(cache), key), threading.Lock())
+    with lock:
+        if key not in cache:
+            cache[key] = fn()
+    return cache[key]
+
+
+def group_members(gis, gid):
+    """A group's members (owner, admins and users, lower case): one request, on the caller's connection."""
+    r = gis._con.get(f"{gis._portal.resturl}community/groups/{gid}/users", {"f": "json"})
+    if r.get("error"):
+        raise RuntimeError(r["error"].get("message"))
+    return sorted({u.lower() for u in [r.get("owner")] + r.get("admins", []) + r.get("users", []) if u})
+
+
+AGOL_AT_ONCE = int(os.environ.get("AGOL_AT_ONCE") or 2)   # requests to ArcGIS Online in flight at once (Dan: "a bit of parallel")
+_agol_gate = threading.BoundedSemaphore(AGOL_AT_ONCE)
+
+
+def _gate_agol_requests():
+    """Every request to an arcgis.com address, from any thread, waits for the gate; the Lifeboat's do not."""
+    import urllib.parse
+    import requests
+    if getattr(requests.Session.send, "agol_gated", False):
+        return
+    send = requests.Session.send
+
+    def gated(self, request, **kw):
+        host = (urllib.parse.urlparse(request.url).hostname or "").lower()
+        if host == "arcgis.com" or host.endswith(".arcgis.com"):
+            with _agol_gate:
+                return send(self, request, **kw)
+        return send(self, request, **kw)
+    gated.agol_gated = True
+    requests.Session.send = gated
+
+
+_gate_agol_requests()
+_local = threading.local()
+SIGN_IN_AGE = 3000   # seconds: each thread signs in again after this (both read-only checks again)
+_pools = {}
+
+
+def worker_gis():
+    """(ArcGIS Online, Lifeboat) for this thread, signed in once and kept: a connection of its own, since the arcgis
+    library's shared session is not safe across threads (260485c). Kept across runs, so the sweep does not sign in again
+    for every batch."""
+    if time.time() - getattr(_local, "at", 0) > SIGN_IN_AGE:
+        _local.agol, _local.lb, _local.at = db.agol_gis(timeout=REQUEST_TIMEOUT), lifeboat_gis(), time.time()
+    return _local.agol, _local.lb
+
+
+def pool(n):
+    """A pool of n worker threads, kept for the process (their sign-ins with them)."""
+    if n not in _pools:
+        _pools[n] = ThreadPoolExecutor(max_workers=n, thread_name_prefix="check")
+    return _pools[n]
 
 
 def _search_page(gis, q_, start, num):
@@ -244,9 +340,10 @@ def layer_facts(layer):
 
 def item_facts(item):
     """Everything the tests compare, read from one item (either portal)."""
-    f = {"type": item.type, "owner": item.owner, "size": item.size, "created": item.created, "modified": item.modified,
-         "keywords": item.typeKeywords or [], "protected": bool(getattr(item, "protected", False)),
-         "content_status": getattr(item, "content_status", "") or ""}
+    rec = getattr(item, "_rec", None)   # the search record, when the item came from a search (#260)
+    f = {"type": item.type, "owner": item.owner, "size": rec.get("size") if rec else item.size, "created": item.created,
+         "modified": item.modified, "keywords": item.typeKeywords or [], "protected": bool(getattr(item, "protected", False)),
+         "content_status": (rec.get("contentStatus") if rec else getattr(item, "content_status", "")) or ""}
     f["access"], f["groups"] = T("sharing", sharing_of, item)
     data = None
     if item.type not in FILE_TYPES:   # a file item's data is the file itself, downloaded (took most of the time)
@@ -397,6 +494,8 @@ def main(argv=None):
                                      "owner order, 7 December 2026)")
     ap.add_argument("--items", help="only these items, comma-separated ids, whatever their year (the restore test, "
                                     "kubernetes-config#241); no account check is written")
+    ap.add_argument("--workers", type=int, default=int(os.environ.get("LIFEBOAT_WORKERS") or 8),
+                    help="items checked at a time, each worker with its own sign-ins (kubernetes-config#256)")
     args = ap.parse_args(argv)
     owners = [o.strip() for o in (args.owners or "").split(",") if o.strip()]
     only_items = [i.strip().lower() for i in (args.items or "").split(",") if i.strip()]
@@ -405,19 +504,28 @@ def main(argv=None):
     run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-lifeboat"
     T.s.clear()
     started = time.perf_counter()
-    agol, lb_gis = T("sign-in", db.agol_gis, timeout=REQUEST_TIMEOUT), T("sign-in", lifeboat_gis)
+    agol, lb_gis = T("sign-in", worker_gis)
     con = db.connect(path=args.db)
+    dblock = threading.Lock()   # one connection, used by the workers for the stored answers and by this thread for rows
     now = datetime.datetime.now()
 
-    print("reading the Lifeboat's item and group lists ...")
     # as plain records: an Item object reads its size with a request of its own (8 November 2026: saving the list
-    # that way took one request per item); the Item is fetched only for the copies that are checked
-    lb_all = T("Lifeboat lists", search_all, lb_gis, f"orgid:{lb_gis.properties.id}", as_dict=True)
+    # that way took one request per item). Read once and kept for LIST_MAX_AGE (#260: every batch of the sweep read
+    # all 61,000 again); an item copied since is looked up by its id (lb_rec)
+    kept = _lists.get(lb_gis.url)
+    fresh = not kept or time.time() - kept["at"] > LIST_MAX_AGE
+    if fresh:
+        print("reading the Lifeboat's item and group lists ...")
+        kept = _lists[lb_gis.url] = {"at": time.time(), "items": T("Lifeboat lists", search_all, lb_gis, f"orgid:{lb_gis.properties.id}", as_dict=True),
+                                     "groups": T("Lifeboat lists", lb_gis.groups.search, query="*", max_groups=100000)}
+    else:
+        print(f"the Lifeboat's item and group lists, as read {(time.time() - kept['at']) / 60:.0f} min ago (items copied since are looked up by id)")
+    lb_all, lb_group_list = kept["items"], kept["groups"]
     lb_items = {i["id"]: i for i in lb_all}
-    lb_group_list = T("Lifeboat lists", lb_gis.groups.search, query="*", max_groups=100000)
     lb_by_key = {(g.title.lower(), g.owner.lower()): g.id for g in lb_group_list}
     lb_group_obj = {g.id: g for g in lb_group_list}
-    db.write(con, "LIFEBOAT_Items", pd.DataFrame([{"run_id": run_id, "at": now, "item_id": i["id"], "title": i.get("title"), "type": i.get("type"),
+    if fresh:   # the list as read, once (#260: the same 61,000 rows were added for every batch)
+      db.write(con, "LIFEBOAT_Items", pd.DataFrame([{"run_id": run_id, "at": now, "item_id": i["id"], "title": i.get("title"), "type": i.get("type"),
                                                    "owner": i.get("owner"), "created": ms_date(i.get("created")), "modified": ms_date(i.get("modified")),
                                                    "access": i.get("access")} for i in lb_all]), mode="append")
     print(f"  {len(lb_items)} items, {len(lb_group_list)} groups")
@@ -429,31 +537,57 @@ def main(argv=None):
     groups_read = {g: json.loads(m) for g, m in con.execute("SELECT group_id, members FROM LIFEBOAT_Group").fetchall()}
 
     def lb_copy(rec):
-        key = (rec["id"], rec.get("modified") or 0)
-        if key not in copies:
-            item = T("item details", lb_gis.content.get, rec["id"])
-            copies[key] = item_facts(item)
-            con.execute("INSERT INTO LIFEBOAT_Copy VALUES (?, ?, ?, ?)", [rec["id"], rec.get("modified") or 0, datetime.datetime.now(), json.dumps(copies[key], default=str)])
-        return copies[key]
+        """The Lifeboat copy's facts, read once ever (the backup does not change), from its list record (#260: no
+        request for the item itself)."""
+        def read():
+            facts = item_facts(as_item(worker_gis()[1], rec))
+            with dblock:
+                con.execute("INSERT INTO LIFEBOAT_Copy VALUES (?, ?, ?, ?)", [rec["id"], rec.get("modified") or 0, datetime.datetime.now(), json.dumps(facts, default=str)])
+            return facts
+        return once(copies, (rec["id"], rec.get("modified") or 0), read)
 
     def lb_group(gid):
-        """A Lifeboat group's members (None: no such group), read once."""
+        """A Lifeboat group's members (None: no such group), read once ever."""
         if gid not in lb_group_obj:
             return None
-        if gid not in groups_read:
+
+        def read():
             try:
-                groups_read[gid] = T("group members", members_of, lb_group_obj[gid])
+                m = T("group members", group_members, worker_gis()[1], gid)
             except Exception as e:
-                groups_read[gid] = err(e)
-            con.execute("INSERT INTO LIFEBOAT_Group VALUES (?, ?, ?)", [gid, datetime.datetime.now(), json.dumps(groups_read[gid])])
-        return groups_read[gid]
+                m = err(e)
+            with dblock:
+                con.execute("INSERT INTO LIFEBOAT_Group VALUES (?, ?, ?)", [gid, datetime.datetime.now(), json.dumps(m)])
+            return m
+        return once(groups_read, gid, read)
 
     users = {}
 
     def lb_user(name):
-        if name.lower() not in users:
-            users[name.lower()] = T("owners", lb_gis.users.get, name) is not None
-        return users[name.lower()]
+        return once(users, name.lower(), lambda: T("owners", worker_gis()[1].users.get, name) is not None)
+
+    looked_up = {}
+
+    def lb_rec(iid):
+        """The Lifeboat's record of an item: from the list, or, when the list was kept from an earlier run, looked up by
+        id (a copy made since)."""
+        if iid in lb_items or fresh:
+            return lb_items.get(iid)
+
+        def look():
+            r = T("Lifeboat lists", _search_page, worker_gis()[1], f"id:{iid}", 1, 1).get("results", [])
+            return r[0] if r else None
+        return once(looked_up, iid, look)
+
+    # ArcGIS Online answers kept in the database between runs (#260): whether an id is this organization's item (it
+    # does not change), and each group's members (for AGOL_GROUP_MAX_AGE)
+    con.execute("CREATE TABLE IF NOT EXISTS CHECK_OwnItem (item_id VARCHAR, ours BOOLEAN, read_at TIMESTAMP)")
+    con.execute("CREATE TABLE IF NOT EXISTS CHECK_AgolGroup (group_id VARCHAR, read_at TIMESTAMP, facts VARCHAR)")
+    own_items = {i: o for i, o in con.execute("SELECT item_id, ours FROM CHECK_OwnItem").fetchall()}
+    group_since = datetime.datetime.now() - datetime.timedelta(seconds=AGOL_GROUP_MAX_AGE)
+    agol_groups_kept = {g: json.loads(f) for g, f in con.execute(
+        "SELECT group_id, facts FROM CHECK_AgolGroup WHERE read_at > ? QUALIFY ROW_NUMBER() OVER (PARTITION BY group_id ORDER BY read_at DESC) = 1",
+        [group_since]).fetchall()}
 
     start = int(datetime.datetime(args.from_year, 1, 1, tzinfo=datetime.timezone.utc).timestamp() * 1000)
     end = int(datetime.datetime(args.to_year + 1, 1, 1, tzinfo=datetime.timezone.utc).timestamp() * 1000) - 1
@@ -470,17 +604,43 @@ def main(argv=None):
     print(f"  {len(agol_items)} items")
 
     org_id, url_key = agol.properties.id, (agol.properties.get("urlKey") or "").lower()
-    own_items = {}
 
     def own_item(iid):
-        """Is iid an item of this organization (not Esri's, and not some other 32-character code)?"""
-        if iid not in own_items:
+        """Is iid an item of this organization (not Esri's, and not some other 32-character code)? Asked once ever."""
+        def read():
+            agw = worker_gis()[0]
             try:
-                r = T("references", agol._con.get, f"{agol._portal.resturl}content/items/{iid}")
-                own_items[iid] = r.get("orgId") == org_id
+                r = T("references", agw._con.get, f"{agw._portal.resturl}content/items/{iid}")
             except Exception:
-                own_items[iid] = False
-        return own_items[iid]
+                return False   # not kept: asked again in a later run
+            v = r.get("orgId") == org_id
+            with dblock:
+                con.execute("INSERT INTO CHECK_OwnItem VALUES (?, ?, ?)", [iid, v, datetime.datetime.now()])
+            return v
+        return once(own_items, iid, read)
+
+    def agol_group(gid, g=None):
+        """An ArcGIS Online group's title, owner, sharing and members (None: not found or not readable), from this run,
+        the database (read within AGOL_GROUP_MAX_AGE) or one read."""
+        def read():
+            if gid in agol_groups_kept:
+                return agol_groups_kept[gid]
+            agw = worker_gis()[0]
+            try:
+                grp = g or T("group members", agw.groups.get, gid)
+                if grp is None:
+                    return None
+                v = {"title": grp.title, "owner": grp.owner, "access": grp.access}
+                try:
+                    v["members"] = T("group members", group_members, agw, gid)
+                except Exception:
+                    v["members"] = None
+            except Exception:
+                return None
+            with dblock:
+                con.execute("INSERT INTO CHECK_AgolGroup VALUES (?, ?, ?)", [gid, datetime.datetime.now(), json.dumps(v)])
+            return v
+        return once(a_groups, gid, read)
 
     ours = {"item": own_item, "url": lambda u: org_id in u or (url_key and f"//{url_key}.maps.arcgis.com" in u.lower())}
 
@@ -554,35 +714,31 @@ def main(argv=None):
 
     results = {}   # item id -> (owner, passed, substituted), this run's and carried forward, for the account checks
     previous = {}
-    if db.exists(con, "LIFEBOAT_Check") and not args.recheck:
-        for r in con.execute("SELECT * FROM LIFEBOAT_Check QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1").df().to_dict("records"):
+    if db.exists(con, "LIFEBOAT_Check") and not args.recheck:   # only what the reuse needs (not each check's evidence)
+        for r in con.execute("SELECT item_id, check_version, agol_modified, lifeboat_modified, passed, owner_substituted FROM LIFEBOAT_Check "
+                             "QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1").df().to_dict("records"):
             previous[r["item_id"]] = r
     a_groups, checked, reused, passed = {}, 0, 0, 0
     types = {**{k: "BOOLEAN" for k in TESTS + ["passed"]}, "agol_modified": "BIGINT", "lifeboat_modified": "BIGINT",
              "check_version": "INTEGER", "backup_year": "INTEGER", "seconds": "DOUBLE", "owner_substituted": "BOOLEAN",
              **{c_: "VARCHAR" for c_ in ("agol_url", "lifeboat_url", "evidence", "evidence_sha256", "lifeboat_owner")}}
-    for n, a in enumerate(agol_items, 1):
-        lb = lb_items.get(a.id)
+
+    def check_one(a):
+        """One item, in a worker: ("reused", previous row) or ("checked", row, passed)."""
+        lb = lb_rec(a.id)
         basis = {"agol_modified": a.modified or 0, "lifeboat_modified": (lb.get("modified") or 0) if lb else 0, "check_version": CHECK_VERSION}
         p = previous.get(a.id)
         same_version = p and p["check_version"] == CHECK_VERSION   # 11: every item checked again, for its evidence
         if p and same_version and all(p[k] == v for k, v in basis.items() if k != "check_version"):
-            reused += 1
-            passed += bool(p["passed"])
-            results[a.id] = (a.owner, bool(p["passed"]), bool(p.get("owner_substituted")))
-            continue
+            return "reused", p, None
         t0 = time.perf_counter()
         af = {"access": None, "groups": []}
         try:
-            af = item_facts(a)
+            agw = worker_gis()[0]
+            rec = getattr(a, "_rec", None)
+            af = item_facts(as_item(agw, rec) if rec else agw.content.get(a.id))   # on this worker's own connection
             for gid in af["groups"]:
-                if gid not in a_groups:
-                    try:
-                        g = T("group members", agol.groups.get, gid)
-                        a_groups[gid] = {"title": g.title, "owner": g.owner, "access": g.access,
-                                         "members": T("group members", members_of, g)} if g else None
-                    except Exception:
-                        a_groups[gid] = None
+                agol_group(gid)
             lf = lb_copy(lb) if lb else None
             tests, detail, warns = compare(af, lf, a_groups, lb_group, lb_by_key, lb_items, lb_user, ours)
         except Exception as e:
@@ -595,7 +751,6 @@ def main(argv=None):
             ev = {"checked_at": datetime.datetime.now().isoformat(timespec="seconds"), "check_version": CHECK_VERSION, "code": code,
                   "tests": tests, "failures": detail, "evidence_error": str(e)[:500]}
         ev_text, ev_sha = sealed(ev)
-        results[a.id] = (a.owner, ok, "owner_substituted" in detail)
         row = {"run_id": run_id, "checked_at": datetime.datetime.now(), "item_id": a.id, "title": a.title, "item_type": a.type,
                "item_owner": a.owner, "created": ms_date(a.created), "modified": ms_date(a.modified), "backup_year": ms_date(a.created).year,
                "lifeboat_item_id": lb["id"] if lb else "", "lifeboat_created": ms_date(lb.get("created")) if lb else None,
@@ -604,14 +759,34 @@ def main(argv=None):
                "warnings": "; ".join(warns), "detail": json.dumps(detail, default=str), "seconds": round(time.perf_counter() - t0, 2),
                "agol_url": item_url(agol_base, a.id), "lifeboat_url": item_url(lb_base, lb["id"]) if lb else None,
                "evidence": ev_text, "evidence_sha256": ev_sha}
-        frame = pd.DataFrame([row])
-        for k in TESTS + ["passed"]:
-            frame[k] = frame[k].astype("object")
-        db.write(con, "LIFEBOAT_Check", frame, mode="append", types=types)   # saved as it goes
-        checked += 1
-        passed += ok
-        if n % 10 == 0:
-            print(f"  {n} of {len(agol_items)} ({checked} checked, {reused} unchanged)")
+        return "checked", row, ok
+
+    print(f"  checking with {args.workers} workers")
+    futures = [pool(args.workers).submit(check_one, a) for a in agol_items]
+    try:
+        for n, fut in enumerate(as_completed(futures), 1):
+            kind, row, ok = fut.result()
+            if kind == "reused":
+                reused += 1
+                passed += bool(row["passed"])
+                results[row["item_id"]] = (None, bool(row["passed"]), bool(row.get("owner_substituted")))
+            else:
+                frame = pd.DataFrame([row])
+                for k in TESTS + ["passed"]:
+                    frame[k] = frame[k].astype("object")
+                with dblock:
+                    db.write(con, "LIFEBOAT_Check", frame, mode="append", types=types)   # saved as it goes
+                results[row["item_id"]] = (row["item_owner"], ok, bool(row["owner_substituted"]))
+                checked += 1
+                passed += ok
+            if n % 10 == 0:
+                print(f"  {n} of {len(agol_items)} ({checked} checked, {reused} unchanged)", flush=True)
+    except BaseException:
+        for f_ in futures:
+            f_.cancel()
+        raise
+    owner_of = {a.id: a.owner for a in agol_items}   # the owner as listed now (a reused row's owner may be older)
+    results = {i: (owner_of.get(i), r[1], r[2]) for i, r in results.items()}
 
     # each owner's account (with --owners): its Lifeboat account, its items here, and the groups it owns
     account_rows = []
@@ -621,11 +796,8 @@ def main(argv=None):
         except Exception as e:
             owned = err(e)
         for g in owned if isinstance(owned, list) else []:
-            if g.id not in a_groups:
-                try:
-                    a_groups[g.id] = {"title": g.title, "owner": g.owner, "access": g.access, "members": T("group members", members_of, g)}
-                except Exception:
-                    a_groups[g.id] = {"title": g.title, "owner": g.owner, "access": g.access, "members": None}
+            if agol_group(g.id, g) is None:
+                a_groups[g.id] = {"title": g.title, "owner": g.owner, "access": g.access, "members": None}
         mine = [(i, r) for i, r in results.items() if (r[0] or "").lower() == o.lower()]
         groups = [group_evidence(g.id) for g in owned] if isinstance(owned, list) else []
         exists = lb_user(o)
@@ -672,7 +844,8 @@ def main(argv=None):
     db.write(con, "LIFEBOAT_Runs", pd.DataFrame([{"run_id": run_id, "at": now, "from_year": args.from_year, "to_year": args.to_year,
                                                   "items": len(agol_items), "passed": passed, "checked": checked, "carried_forward": reused,
                                                   "check_version": CHECK_VERSION, "seconds": round(total, 1), "timing": json.dumps(timing)}]), mode="append")
-    latest = con.execute("SELECT * FROM LIFEBOAT_Check QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1").df()
+    latest = con.execute(f"SELECT item_id, backup_year, {', '.join(db.q(k) for k in TESTS)} FROM LIFEBOAT_Check "
+                         "QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1").df()
     latest = latest[latest["backup_year"].between(args.from_year, args.to_year)]
     con.close()
     print(f"run {run_id}: {len(agol_items)} items, {passed} passed; {checked} checked, {reused} unchanged, in {total / 60:.1f} min")

@@ -34,7 +34,7 @@ TABLES = ["SNAP_MemberStatus", "SNAP_UnitUsage", "SNAP_RemovalSummary", "RUNS",
           # the Lifeboat check's results, for the backup review page (pipeline_daily.lifeboat_results)
           "LIFEBOAT_Check", "AGOL_Group", "LIFEBOAT_Runs", "LIFEBOAT_RestoredYears",
           # the deletion ledger: why each set was removed, and what happened to each item (7 December 2026)
-          "DELETE_Set", "DELETE_Action", "DELETE_Restore",
+          "DELETE_Set", "DELETE_Action", "DELETE_Restore", "DELETE_Works",
           # the audit trail (kubernetes-config#236): the evidence frozen with each run of a set, and the account and
           # group verifications (LIFEBOAT_Check's own evidence is published apart, newest per item: LIFEBOAT_Evidence)
           "DELETE_Evidence", "LIFEBOAT_AccountCheck", "LIFEBOAT_GroupCheck"]

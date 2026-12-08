@@ -27,6 +27,10 @@ Usage:
     python pipeline_daily.py [--skip-groups] [--members-csv F --items-csv F] [--mqs-csv F]   (files: for tests)
     python pipeline_daily.py --dashboards-only    only steps 7 and 8, from what the database already holds (and
                                                   the Lifeboat inbox)
+    python pipeline_daily.py --handover-only      only the hand-over and step 8: the Lifeboat inbox and the deletion
+                                                  ledger taken in, then published (seconds, not minutes;
+                                                  kubernetes-config#259). The site reads those tables live, so the
+                                                  dashboards (step 7) need not be built again for them.
 """
 import argparse
 import datetime
@@ -91,7 +95,7 @@ LIFEBOAT_KEYS = {"LIFEBOAT_Check": ["run_id", "item_id"], "AGOL_Group": ["run_id
                  "LIFEBOAT_RestoredYears": ["exported_at", "year"],
                  # the deletion ledger (tools/delete_ledger.py, 7 December 2026), handed over with the check's results
                  "DELETE_Set": ["set_id"], "DELETE_Action": ["set_id", "run_id", "target_id", "phase"],
-                 "DELETE_Restore": ["run_id", "item_id"],
+                 "DELETE_Restore": ["run_id", "item_id"], "DELETE_Works": ["set_id", "run_id", "item_id", "phase"],
                  # the audit trail (kubernetes-config#236): each account's and group's verification
                  "LIFEBOAT_AccountCheck": ["run_id", "account"], "LIFEBOAT_GroupCheck": ["run_id", "group_id"]}
 # how long a dry run waits for a check made before it to arrive before it is recorded as having none
@@ -189,9 +193,13 @@ def main():
     parser.add_argument("--mqs-csv", help="use this directory (MQS) lookup instead of a new one (tests)")
     parser.add_argument("--dashboards-only", action="store_true",
                         help="only rebuild the site's data from what the database holds, and publish it (no ArcGIS Online)")
+    parser.add_argument("--handover-only", action="store_true",
+                        help="only take in the Lifeboat and ledger hand-over and publish (no dashboards, no ArcGIS Online)")
     args = parser.parse_args()
     if args.dashboards_only:
         return rebuild_dashboards()
+    if args.handover_only:
+        return take_handover()
 
     try:
         with Run(None, "daily") as run:
@@ -269,6 +277,21 @@ def rebuild_dashboards():
             step("publish-db", ["tools/publish_serving_db.py"], run)
             run.note(groups=groups, removal_summary=removal)
             print(f"dashboards rebuilt in {(datetime.datetime.now() - started).seconds // 60} min, from {groups} and {removal}")
+    finally:
+        publish_final()
+
+
+def take_handover():
+    """--handover-only (Dan, 7 December 2026, kubernetes-config#259): the Lifeboat check's and the deletion ledger's
+    hand-over files taken in, then published. build_full_dashboard.py reads none of the LIFEBOAT_* or DELETE_* tables
+    (the site reads them live, dashboard/queries.py), so after a hand-over its 7 minutes change nothing."""
+    try:
+        with Run(None, "handover") as run:
+            os.environ["AGOL_RUN_ID"] = run.run_id
+            started = datetime.datetime.now()
+            taken = lifeboat_results(run)
+            step("publish-db", ["tools/publish_serving_db.py"], run)
+            print(f"hand-over taken in and published in {(datetime.datetime.now() - started).seconds} s: {len(taken)} file(s)")
     finally:
         publish_final()
 

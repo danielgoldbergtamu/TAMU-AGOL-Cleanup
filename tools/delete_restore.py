@@ -45,6 +45,11 @@ class Portals:
     def in_agol(self, iid):
         return self.agol.content.get(iid) is not None
 
+    def works(self, item):
+        """Does the restored item work now (item_works.check, kubernetes-config#258)."""
+        import item_works
+        return item_works.check(self.agol, item)
+
     def lifeboat_item(self, iid):
         return self.lb.content.get(iid)
 
@@ -171,6 +176,18 @@ def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir
                 con.execute(RESTORE_SCHEMA)
                 con.execute("INSERT INTO DELETE_Restore VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             [set_id, run_id, item_id, new.id, new_url, lb_id, portals.item_url("lifeboat", lb_id), owner, now, ok, failed, text, sha])
+            if hasattr(portals, "works"):   # does it work as it did before the delete (kubernetes-config#258)
+                import item_works
+                print(f"checking the restored copy {new.id} works as before the delete ...", flush=True)
+                try:
+                    after = portals.works(new)
+                    with connect(ledger_db) as con:
+                        before = item_works.before_picture(con, set_id, item_id)
+                        item_works.record(con, set_id, run_id, "restore", item_id, new.id, after)
+                    good, said = item_works.compare(before, after)
+                    record("works-check", {True: "works as before", False: "worse than before"}.get(good, "no picture from before"), said)
+                except Exception as e:
+                    record("works-check", "not checked", str(e)[:500])
         except Exception as e:
             record("restore", "restore failed", str(e)[:500])
     delete_live.save(out, ledger_db, out_dir, set_id, run_id)
