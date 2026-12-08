@@ -38,6 +38,7 @@ import io
 import os
 import socket
 import sys
+import traceback
 
 import duckdb
 
@@ -361,7 +362,50 @@ def main(argv=None):
     r_.add_argument("--confirm", required=True, help="the set id again")
     sub.add_parser("list", help="the recorded sets")
     args = ap.parse_args(argv)
-    {"new-set": new_set, "dry-run": dry_run, "live": live, "undo": undo, "restore": restore, "list": list_sets}[args.cmd](args)
+    run = {"new-set": new_set, "dry-run": dry_run, "live": live, "undo": undo, "restore": restore, "list": list_sets}[args.cmd]
+    if args.cmd == "list":
+        return run(args)
+    # Everything a command prints, errors and tracebacks included, also goes to a log file, so a run that stops part way
+    # still leaves a record (the maintainer, 7 December 2026: the first live run stopped with errors on screen only).
+    log_dir = os.path.join(db.reports_dir(), "runs", "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{args.cmd}-{getattr(args, 'set', '') or 'set'}.log")
+    with open(log_path, "w", encoding="utf-8") as log:
+        log.write(f"delete_ledger.py {' '.join(argv if argv is not None else sys.argv[1:])}" + chr(10))
+        out, err = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = _Tee(out, log), _Tee(err, log)
+        try:
+            return run(args)
+        except SystemExit as e:
+            if e.code not in (None, 0):
+                print(e.code, file=sys.stderr)
+                raise SystemExit(1) from None
+            raise
+        except BaseException:
+            traceback.print_exc()
+            raise SystemExit(1) from None
+        finally:
+            sys.stdout, sys.stderr = out, err
+            print(f"(this output is also in {log_path})")
+
+
+class _Tee:
+    """Writes to the screen and to the run's log."""
+    def __init__(self, screen, log):
+        self.screen, self.log = screen, log
+
+    def write(self, text):
+        self.screen.write(text)
+        self.log.write(text)
+        self.log.flush()
+        return len(text)
+
+    def flush(self):
+        self.screen.flush()
+        self.log.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.screen, name)
 
 
 if __name__ == "__main__":

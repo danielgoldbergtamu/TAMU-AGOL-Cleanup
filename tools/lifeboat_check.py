@@ -137,14 +137,37 @@ def search_all(gis, query, start=0, end=None, as_dict=False):
     so items it held were reported missing; ArcGIS Online years since 2018 are over it too)."""
     end = end if end is not None else int(time.time() * 1000) + 86400000
     q_ = f"{query} AND created:[{start:019d} TO {end:019d}]"
-    total = gis.content.advanced_search(query=q_, return_count=True)
+    total = _search_page(gis, q_, 1, 0)["total"]
     if total >= SEARCH_LIMIT and end > start:
         mid = (start + end) // 2
         return search_all(gis, query, start, mid, as_dict) + search_all(gis, query, mid + 1, end, as_dict)
-    found = gis.content.advanced_search(query=q_, max_items=-1, as_dict=as_dict)["results"]
-    if len(found) < total:
-        raise RuntimeError(f"search returned {len(found)} of {total} items ({q_}); nothing was checked")
-    return found
+    # Read page by page, one request at a time. advanced_search(max_items=-1) reads pages from several threads, and the
+    # arcgis library (2.4.2) turns certificate checking off on its shared connection for its own token requests, so
+    # pages sent at that moment went out unverified (the InsecureRequestWarnings, 7 December 2026).
+    # And a count that changes while the list is read (copies arriving in the Lifeboat: 6,885 of 6,886 on 7 December
+    # 2026 stopped a live run) is read again, up to 3 times, before the check gives up.
+    for attempt in range(3):
+        found, s = [], 1
+        while s > 0:
+            page = _search_page(gis, q_, s, 100)
+            found += page.get("results", [])
+            s = page.get("nextStart", -1)
+        again = _search_page(gis, q_, 1, 0)["total"]
+        if again == total and len({r["id"] for r in found}) == len(found) == total:
+            break
+        total = again
+    else:
+        raise RuntimeError(f"search returned {len(found)} of {total} items ({q_}), three times; nothing was checked")
+    if as_dict:
+        return found
+    from arcgis.gis import Item
+    return [Item(gis, r["id"], r) for r in found]
+
+
+def _search_page(gis, q_, start, num):
+    """One page of a portal search (REST), sorted by creation so pages do not shift as items arrive."""
+    return gis._con.post(f"{gis._portal.resturl}search", {"q": q_, "start": start, "num": num, "sortField": "created",
+                                                          "sortOrder": "asc", "f": "json"})
 
 
 def code_version():
@@ -654,10 +677,13 @@ def main(argv=None):
     con.close()
     print(f"run {run_id}: {len(agol_items)} items, {passed} passed; {checked} checked, {reused} unchanged, in {total / 60:.1f} min")
     print("time by step (s):", timing)
+    # failures among this run's items only (it counted every item ever checked in the database, so a run in which
+    # everything passed still printed "failing" lines; 7 December 2026)
+    mine = latest[latest["item_id"].isin({getattr(i, "id", i) for i in agol_items})]
     for k in TESTS:
-        n_ = int((latest[k] == False).sum())  # noqa: E712
+        n_ = int((mine[k] == False).sum())  # noqa: E712
         if n_:
-            print(f"  failing {k}: {n_}")
+            print(f"  this run's items failing {k}: {n_}")
     return run_id, checked, len(agol_items)
 
 
