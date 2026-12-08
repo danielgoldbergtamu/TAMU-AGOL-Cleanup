@@ -55,12 +55,23 @@ import agol_db as db  # noqa: E402
 from TAMU_AGOL_Runs import Run  # noqa: E402
 
 
-def step(name, args, run):
-    """Runs one step as its own process, its output in <run>/<name>.log; stops the job if it fails."""
+def step(name, args, run, show=False):
+    """Runs one step as its own process, its output in <run>/<name>.log; stops the job if it fails. show: also print
+    its output as it comes, so the job's log (and 18-item-dependencies.ps1 following it) shows the progress (Dan,
+    8 December 2026: "report results to the screen/prompt in addition to writing them to the output file")."""
     log_path = run.path(f"{name}.log")
     print(f"[{datetime.datetime.now():%H:%M:%S}] {name}: {' '.join(os.path.basename(a) if i == 0 else a for i, a in enumerate(args))}", flush=True)
     with open(log_path, "w", encoding="utf-8") as log:
-        result = subprocess.run([sys.executable, "-u", *args], cwd=SCRIPT_DIR, stdout=log, stderr=subprocess.STDOUT)
+        if show:
+            proc = subprocess.Popen([sys.executable, "-u", *args], cwd=SCRIPT_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace")
+            for line in proc.stdout:
+                log.write(line)
+                log.flush()
+                print(f"  {line}", end="", flush=True)
+            result = subprocess.CompletedProcess(args, proc.wait())
+        else:
+            result = subprocess.run([sys.executable, "-u", *args], cwd=SCRIPT_DIR, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode != 0:
         tail = open(log_path, encoding="utf-8", errors="replace").read()[-1500:]
         raise RuntimeError(f"step '{name}' failed (exit {result.returncode}); see {log_path}\n{tail}")
@@ -233,7 +244,7 @@ def main():
                 catalog += ["--mqs-csv", args.mqs_csv]
             step("catalog", catalog, run)
             # what every item depends on (kubernetes-config#279): only new and changed items, capped per run
-            step("dependencies", ["tools/item_dependencies.py", "--max-minutes", os.environ.get("AGOL_DEPS_MINUTES") or "90"], run)
+            step("dependencies", ["tools/item_dependencies.py", "--max-minutes", os.environ.get("AGOL_DEPS_MINUTES") or "90"], run, show=True)
 
             step("deletestatus", ["TAMU_AGOL_DeleteStatus.py", "--dry-run"], run)
             changes = os.path.join(run.dir, "deletestatus-dryrun", "DeleteStatus_changes.csv")
@@ -303,7 +314,7 @@ def dependencies_only(minutes=None):
             step("read-only-check", ["tools/check_read_only.py"], run)
             # no cap: every item (Dan, 8 December 2026: "We need to run the whole thing so why would we put a limit?");
             # only out of the way of the 06:30 run, which needs the same database. Saved every 200 items, so nothing is lost.
-            step("dependencies", ["tools/item_dependencies.py", "--max-minutes", str(minutes or 0), "--stop-before", "06:15"], run)
+            step("dependencies", ["tools/item_dependencies.py", "--max-minutes", str(minutes or 0), "--stop-before", "06:15"], run, show=True)
             step("publish-db", ["tools/publish_serving_db.py"], run)
     finally:
         publish_final()
