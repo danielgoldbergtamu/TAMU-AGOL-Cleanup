@@ -40,7 +40,7 @@ def main():
     entra = pd.DataFrame([
         # an ArcGIS login with an outside address only, tied to nobody: not identified
         {"Username": "outside_dev", "EntraID_Status": 0, "Groups": "", "EmailsTried": "someone@gmail.example.com"},   # leak-check: allow
-        # the same, already flagged and listed before this fix: left as it was, not moved on to 2
+        # the same, flagged before this fix: reset to kept (Dan, 8 December 2026, 2A)
         {"Username": "outside_old", "EntraID_Status": 0, "Groups": "", "EmailsTried": "other@gmail.example.com"},   # leak-check: allow
         # searched by a TAMU-style address and not found: not in Entra, flagged as before
         {"Username": "gone@example.org_ex", "EntraID_Status": 0, "Groups": "", "EmailsTried": "gone@example.org"},
@@ -61,7 +61,7 @@ def main():
     ds.Calculate_Delete_Status(status, entra, empty_users=[], dry_run=True)
     got = dict(zip(status["Username"], status["DeleteStatus"]))
     assert got["outside_dev"] == 0, got
-    assert got["outside_old"] == 1, got          # held: not moved to 2 after 30 days
+    assert got["outside_old"] == 0, got          # an earlier flag on the miss is cleared (2A)
     assert got["blank_dev"] == 0, got
     assert got["gone@example.org_ex"] == 1, got  # a real "not in Entra" is still flagged
     assert got["tied_dev"] == 1, got             # tied to a person who is not current: flagged as theirs

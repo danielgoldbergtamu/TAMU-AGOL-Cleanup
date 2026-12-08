@@ -215,10 +215,11 @@ def Calculate_Delete_Status(delete_status_df, entraid_status_df, empty_users, dr
 
         # Not identified: not found, but only an address outside the organization could be searched (an ArcGIS login
         # with a gmail address, say) and no NetID or hand link ties the account to a person. Not finding it says
-        # nothing about the person, so the account is neither flagged nor moved on (7 December 2026).
+        # nothing about the person, so the account is kept: never flagged, and earlier flags made on that miss are cleared
+        # (7 December 2026; Dan, 8 December, 2A: "reset them to kept").
         elif entra[0] == 0 and not searched_as_org(entra[2]) and username not in person:
             not_identified.append(row.Username)
-            continue
+            set_status(row.Index, row, 0, "not identified (only an address outside TAMU could be searched)", None, None)
 
         elif entra[0] == 1 and entra[1] & whitelisted_group_ids:
             set_status(row.Index, row, 0, "current affiliation", None, None)
@@ -261,7 +262,7 @@ def Calculate_Delete_Status(delete_status_df, entraid_status_df, empty_users, dr
         print(f"Held at 1 until the person's latest flag is 30 days old: {len(held)} accounts")
 
     if not_identified:
-        print(f"Not identified (only an outside address searched, tied to nobody), left as they were: {len(not_identified)} accounts")
+        print(f"Not identified (only an outside address searched, tied to nobody), kept: {len(not_identified)} accounts")
 
     counts = delete_status_df['DeleteStatus'].value_counts().to_dict()
     moved = pd.DataFrame(changes, columns=["Username", "From", "To", "Reason"])

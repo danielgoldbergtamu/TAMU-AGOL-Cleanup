@@ -61,7 +61,8 @@ These come from the project's experience and are not optional:
    An ArcGIS login whose only address is outside TAMU (a gmail address, say) can only be searched by that address,
    so finding nothing says nothing about the person. Unless a NetID match (`HIST_AccountNetIDs`) or a hand link
    (`account_owners.csv`) ties it to a person, the site classes it **not identified**
-   (`agol_db.searched_as_org`), the delete status neither flags it nor moves it on, and `delete_live` holds its owner.
+   (`agol_db.searched_as_org`), the delete status keeps it at 0 (clearing any earlier flag: Dan, 8 December 2026, 2A), and
+   `delete_live` holds its owner.
    Tie it to its owner to resolve it.
 
    Every other account goes private first and waits the week. The dry run, protected list, ledger record and the
