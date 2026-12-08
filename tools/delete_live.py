@@ -9,7 +9,8 @@ It refuses unless:
   - the set is recorded (delete_ledger.py new-set), the file given is that file (same SHA-256), and today's dry run of it
     exists;
   - --confirm repeats the set id;
-  - the copy of the site's database (--serve) was built from today's Entra lookup (rule 6: snapshots go stale).
+  - the site's database (--serve: the cluster's Postgres by default, or a copy of agol-serve.duckdb) holds today's
+    Entra lookup (rule 6: snapshots go stale).
 
 Then, in order:
   1  the Lifeboat is checked again for every owner in the set (tools/lifeboat_check.py --owners --recheck, every year),
@@ -40,6 +41,8 @@ import duckdb
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ledger_pg  # noqa: E402
 
 LONG_GONE_YEARS = 3      # 1A "for now": dropped once the old data is cleaned out
 DEPRECATE_DAYS = 7       # rule 2: a week for dependants to reply
@@ -62,64 +65,91 @@ def addresses(*values):
     return sorted({norm(v) for v in values if "@" in str(v or "")})
 
 
+_FACTS = {}
+
+
+def facts_for(serve):
+    """Facts(serve), read once per process and source (a dry run asks for them twice); a file again once it changed."""
+    key = (serve, os.path.getmtime(serve), os.path.getsize(serve)) if serve != POSTGRES and os.path.exists(serve) else (serve,)
+    if key not in _FACTS:
+        _FACTS[key] = Facts(serve)
+    return _FACTS[key]
+
+
+POSTGRES = "postgres"   # --serve's default since phase 5 (D-0182, 2A): the facts from the cluster's Postgres
+
+
 class Facts:
-    """What the site's database knows about accounts and items, from a copy of agol-serve.duckdb."""
+    """What the site's database knows about accounts and items: from the cluster's Postgres (serve_path "postgres",
+    read-only, through tools/ledger_pg.py; D-0182, 2A), or from a copy of agol-serve.duckdb (a path; the tests). The
+    SQL runs on both: names in lower case, DISTINCT ON, no parameters."""
 
     def __init__(self, serve_path):
-        con = duckdb.connect(serve_path, read_only=True)
-        tabs = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+        if serve_path == POSTGRES:
+            import ledger_pg
+            con = ledger_pg.connect_read()
+            tabs = {t: t for (t,) in con.execute("SELECT DISTINCT table_name FROM information_schema.tables "
+                                                  "WHERE table_schema IN ('site', 'public')").fetchall()}
+        else:
+            con = duckdb.connect(serve_path, read_only=True)
+            tabs = {t.lower(): t for (t,) in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+        try:
+            self._read(con, tabs)
+        finally:
+            con.close()
+
+    def _read(self, con, tabs):
         self.accounts = {}
-        for row in con.execute("SELECT key, user, email, classification, status, supervisor, protected, last_login, joined "
-                               "FROM DASH_Account").fetchall():
+        for row in con.execute('SELECT key, "user", email, classification, status, supervisor, protected, last_login, joined '
+                               "FROM dash_account").fetchall():
             k = dict(zip(["key", "user", "email", "classification", "status", "supervisor", "protected", "last_login", "joined"], row))
             self.accounts[norm(k["user"] or k["key"])] = k
         # held owners: only "Affiliation - affiliate" or "- member" in Entra (the maintainer, 7 December 2026)
         self.held = db.held_accounts(con)
         self.supervised = set()   # addresses with a supervisor ever recorded (HIST_Supervisors keeps every sighting)
-        if "HIST_Supervisors" in tabs:
+        if "hist_supervisors" in tabs:
             self.supervised = {norm(u) for (u,) in con.execute(
-                "SELECT DISTINCT UserEmail FROM HIST_Supervisors WHERE COALESCE(TRIM(ManagerEmail), '') <> ''").fetchall()}
+                "SELECT DISTINCT useremail FROM hist_supervisors WHERE COALESCE(TRIM(manageremail), '') <> ''").fetchall()}
         self.used_by, self.item_owner, self.item_groups = {}, {}, {}
-        if "LIFEBOAT_Check" in tabs:
+        if "lifeboat_check" in tabs:
             for iid, owner, detail, gids in con.execute(
-                    "SELECT item_id, item_owner, detail, group_ids FROM LIFEBOAT_Check "   # "owner" there is a test, not a name
-                    "QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1").fetchall():
+                    "SELECT DISTINCT ON (item_id) item_id, item_owner, detail, group_ids FROM lifeboat_check "   # "owner" there is a test, not a name
+                    "ORDER BY item_id, checked_at DESC").fetchall():
                 self.item_owner[iid] = owner
                 self.item_groups[iid] = json.loads(gids) if gids else []
                 for d in (json.loads(detail or "{}").get("depends_on") or []):
                     self.used_by.setdefault(d, []).append(iid)
         # the org-wide item dependencies (tools/item_dependencies.py, kubernetes-config#279): every item, not only those the
         # sweep reached with a Lifeboat copy, and links by service address and registered relationships too
-        if "AGOL_ItemDeps" in tabs:
-            for iid, d in con.execute("SELECT DISTINCT item_id, depends_on FROM AGOL_ItemDeps").fetchall():
+        if "agol_itemdeps" in tabs:
+            for iid, d in con.execute("SELECT DISTINCT item_id, depends_on FROM agol_itemdeps ORDER BY 1, 2").fetchall():
                 if iid not in self.used_by.setdefault(d, []):
                     self.used_by[d].append(iid)
-        if "DASH_Item" in tabs:   # each item's owner now, for the items the sweep has not checked
-            for iid, owner in con.execute("SELECT item_id, owner FROM DASH_Item").fetchall():
+        if "dash_item" in tabs:   # each item's owner now, for the items the sweep has not checked
+            for iid, owner in con.execute("SELECT item_id, owner FROM dash_item").fetchall():
                 self.item_owner.setdefault(iid, owner)
         self.group_members = {}
-        if "AGOL_Group" in tabs:
-            for gid, members in con.execute("SELECT group_id, members FROM AGOL_Group "
-                                            "QUALIFY ROW_NUMBER() OVER (PARTITION BY group_id ORDER BY read_at DESC) = 1").fetchall():
+        if "agol_group" in tabs:
+            for gid, members in con.execute("SELECT DISTINCT ON (group_id) group_id, members FROM agol_group "
+                                            "ORDER BY group_id, read_at DESC").fetchall():
                 self.group_members[gid] = json.loads(members or "null") or []
         # The newest item report: which items each account has shared with the organization or the public. A make-private
         # or disable set reads only these from ArcGIS Online, not every item (kubernetes-config#239, scale-up); None
         # when the copy has no item report, and then every item is read.
         self.shared_items, self.item_report = None, None
-        reports = sorted(t for t in tabs if re.fullmatch(r"OrganizationItems_\d{4}_\d{2}_\d{2}", t))
+        reports = sorted(t for t in tabs if re.fullmatch(r"organizationitems_\d{4}_\d{2}_\d{2}", t))
         if reports:
-            self.item_report = reports[-1]
+            self.item_report = tabs[reports[-1]]
             self.shared_items = {}
-            for owner, iid in con.execute(f'''SELECT "Owner", "Item ID" FROM "{self.item_report}"
-                                             WHERE "Share Level" IN ('org', 'public') AND COALESCE("In Recycle Bin", 'No') <> 'Yes'
-                                             ORDER BY "Owner", "Item ID"''').fetchall():
+            for owner, iid in con.execute(f'''SELECT "owner", "item id" FROM "{self.item_report}"
+                                             WHERE "share level" IN ('org', 'public') AND COALESCE("in recycle bin", 'No') <> 'Yes'
+                                             ORDER BY "owner", "item id"''').fetchall():
                 self.shared_items.setdefault(norm(owner), []).append(iid)
         self.lookup_day = None
         if "_meta" in tabs:
             stamps = [v.rsplit(" at ", 1)[-1] for (v,) in con.execute("SELECT value FROM _meta WHERE key LIKE 'entra_ingested:%'").fetchall()]
             days = [datetime.date.fromisoformat(s[:10]) for s in stamps if len(s) >= 10]
             self.lookup_day = max(days) if days else None
-        con.close()
 
     def account(self, user):
         return self.accounts.get(norm(user), {})
@@ -307,9 +337,9 @@ def preflight(set_id, csv_path, ledger_db, serve, confirm, today, operations):
         if not con.execute("SELECT 1 FROM DELETE_Action WHERE set_id = ? AND phase = 'dry-run' AND CAST(acted_at AS DATE) = ?",
                            [set_id, today]).fetchone():
             refuse("no dry run of this set today. Run delete_ledger.py dry-run first.")
-    facts = Facts(serve)
+    facts = facts_for(serve)
     if facts.lookup_day != today:
-        refuse(f"the site's database is from the Entra lookup of {facts.lookup_day}, not today. Copy today's with tools/fetch_site_db.py.")
+        refuse(f"the site's database is from the Entra lookup of {facts.lookup_day}, not today. Wait for today's daily run to copy it.")
     return kind, rows, facts
 
 
@@ -331,6 +361,8 @@ class Progress(list):
             ensure_columns(con)
             con.execute(f"INSERT INTO DELETE_Action ({', '.join(ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(ACTION_COLUMNS))})",
                         [o.get(c) for c in ACTION_COLUMNS])
+            if ledger_pg.wanted(self.ledger_db):   # and into Postgres, at most once a minute (D-0182, 3A)
+                ledger_pg.push(con, now=False)
         with open(self.path_csv, "a", newline="", encoding="utf-8") as f:
             csv.DictWriter(f, fieldnames=ACTION_COLUMNS).writerow({c: o.get(c) for c in ACTION_COLUMNS})
         super().append(o)

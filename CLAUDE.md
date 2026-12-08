@@ -100,11 +100,13 @@ These come from the project's experience and are not optional:
 maintainer's workstation only, never from the cluster or the pipeline:
 
 1. The site's Delete batch page downloads the set file; `delete_ledger.py new-set` records it with its reason and approval.
-2. `tools/fetch_site_db.py` copies today's site database (verified by SHA-256).
-3. `delete_ledger.py dry-run --serve <copy>` records what would happen, and which path each owner takes.
-4. **Only after the maintainer's go-ahead in chat for this set and this run:**
-   `delete_ledger.py live --set <id> --csv <file> --serve <copy> --confirm <id>`. It refuses without today's dry
-   run, a site database from today's Entra lookup, or the set id repeated. It rechecks the Lifeboat for every owner
+2. `delete_ledger.py dry-run` records what would happen, and which path each owner takes. Since phase 5
+   (kubernetes-config#289, D-0182) the facts about accounts and items come from the cluster's Postgres, through a
+   `kubectl port-forward` the tool opens itself (`--serve postgres`, the default). `--serve <copy>` still takes a
+   copy of agol-serve.duckdb made by `tools/fetch_site_db.py`.
+3. **Only after the maintainer's go-ahead in chat for this set and this run:**
+   `delete_ledger.py live --set <id> --csv <file> --confirm <id>`. It refuses without today's dry run, without
+   facts from today's Entra lookup (the daily run that took it in must have run), or without the set id repeated. It rechecks the Lifeboat for every owner
    in the set, reads each item again, and signs in with the ArcGIS Pro sign-in. Items go to the recycle bin unless
    `--permanent`; at most `--cap` (200) changes; `--limit 1` for the restore test. Normal-path items are made private
    in the first run and deleted by a run at least 7 days later.
@@ -145,13 +147,13 @@ ArcGIS Online, so it needs the maintainer's go-ahead in chat. The restore also c
 ledger and the same audit trail as a delete: `new-set --operation make-private` (every item the account owns that is
 shared with the organization or the public is made private; groups kept) or `--operation disable` (the account is
 disabled, its content made private first). Both are reversible, so neither needs a backup or the 30-day notice; current
-and protected accounts are left out. The dry run needs `--serve`; each live run needs the go-ahead in chat like a delete
+and protected accounts are left out. The dry run needs the facts (`--serve`, Postgres by default); each live run needs the go-ahead in chat like a delete
 ("disables" is in the hard rule); every change records the state before. `delete_ledger.py undo --set <id> --run <run id>
 --confirm <id>` shares again as recorded and enables again, and is recorded too. `delete_ledger.py list` shows every set
 and run.
 
 **Large sets run in batches** (the scale-up, decided 7 December 2026, 2A: every account not in Entra). For an accounts
-set the live run reads from ArcGIS Online only the items the newest item report in `--serve` shows shared with the
+set the live run reads from ArcGIS Online only the items the newest item report in the facts (`--serve`) shows shared with the
 organization or the public (each read again before it changes; `--all-items` reads every item instead, which catches
 items shared since the report). Each run stops at `--cap` changes; running it again skips what earlier runs of the set did
 and carries on. `undo --set <id> --all-runs --confirm <id>` undoes every run of the set, newest first. An account already
@@ -275,6 +277,15 @@ image, checking a run) is in the private kubernetes-config repository, folder `1
   WHERE x.as_of = s.as_of)`). DuckDB rewrites it into one pass; Postgres runs it once per row, and over the
   827,000 snapshot rows it never finished (8 December 2026). Join on a grouped subquery instead. Every sort that
   pages also ends with a unique column, so equal values come back in the same order every time.
+  Phase 5 (D-0182: "1A, 2A, 3A"): the deletion ledger. The delete tools stay on the workstation, and reach Postgres
+  through `kubectl port-forward` (`tools/ledger_pg.py`) as `agol_ledger`. That role reads everything and writes only
+  schema `ledger`; its password is read from Secret `agol-pg-ledger` when the tunnel opens and is never saved. After
+  every `delete_ledger.py` command, and at most once a minute during a live run, the `DELETE_*` tables of
+  `data/lifeboat-check.duckdb` are copied whole into `ledger`. That file stays the record until phase 6, and only that
+  file is copied, never a test's (`ledger_pg.wanted`; `AGOL_LEDGER_PG=off` turns the copy off). Dry and live runs read
+  their facts (`delete_live.Facts`) from Postgres; the SQL runs on DuckDB and Postgres alike. The daily run compares
+  `ledger` with what the hand-over brought into `public`, set by set (`pg_compare_sweep.compare_ledger`, recorded in
+  `_pg_compare` as `ledger.*`). A copy that fails never stops a delete tool; it is retried at the next command.
 - The daily job stops unless its AGOL account can only view (`tools/check_read_only.py`). Never widen
   `agol_db.READ_ONLY_PRIVILEGES` to let it run with more.
 - **The Entra lookup** still needs Dan's Microsoft sign-in, so it runs on his workstation **every Monday, before

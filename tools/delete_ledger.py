@@ -12,7 +12,9 @@ Two tables, append-only (nothing in them is ever changed or deleted, like the re
 
 They live in the Lifeboat check's database (data/lifeboat-check.duckdb, --db), so tools/lifeboat_export.py and
 kubernetes-config's 16-send-lifeboat-check.ps1 hand them to the cluster with the check's results, and the site's
-"Removals done" page shows them. They name people and items: never in a repository or an email.
+"Removals done" page shows them. Since phase 5 of kubernetes-config#289 (D-0182), every command also copies them into
+the cluster's Postgres (schema ledger, tools/ledger_pg.py), and dry and live runs read their facts about accounts and
+items from Postgres (--serve postgres, the default) rather than a downloaded agol-serve.duckdb. They name people and items: never in a repository or an email.
 
 new-set and dry-run delete nothing. `live` runs the set against ArcGIS Online (tools/delete_live.py,
 kubernetes-config#237), and only after the maintainer has written, in chat and in his own words, that he has reviewed
@@ -23,8 +25,7 @@ approval, never a substitute for it.
         --reason "First restore test: one item of each kind" --approved-by "Dan Goldberg" \\
         --approved-on 2026-12-08 --approval-quote "<his words in chat>"
     python tools/delete_ledger.py dry-run --set <set id> --csv PROPOSED-deletions_....csv
-    python tools/delete_ledger.py dry-run --set <set id> --csv PROPOSED-deletions_....csv --serve agol-serve.duckdb
-    python tools/delete_ledger.py live --set <set id> --csv PROPOSED-deletions_....csv --serve agol-serve.duckdb \\
+    python tools/delete_ledger.py live --set <set id> --csv PROPOSED-deletions_....csv \\
         --confirm <set id>          # ONLY on the maintainer's go-ahead in chat for this set and this run
     python tools/delete_ledger.py restore --set <set id> --item <deleted item id> --confirm <set id>
     python tools/delete_ledger.py list
@@ -170,7 +171,7 @@ def dry_run(args):
         if s[2] != "delete":
             return dry_run_op(args, con, s[2], kind, rows, protected, now, run_id)
         paths = path_of(kind, rows, args.serve, con, now.date()) if args.serve else {}
-        held = delete_live.Facts(args.serve).hold if args.serve else (lambda _: None)
+        held = delete_live.facts_for(args.serve).hold if args.serve else (lambda _: None)
         works = works_picture(con, args.set, run_id, kind)
         out = []
         for r_ in rows:
@@ -229,7 +230,7 @@ def dry_run_op(args, con, operation, kind, rows, protected, now, run_id):
     if not args.serve:
         raise SystemExit("A make-private or disable dry run needs --serve (today's site database), to leave out current accounts. "
                          "Nothing was recorded.")
-    facts = delete_live.Facts(args.serve)
+    facts = delete_live.facts_for(args.serve)
     paths = path_of(kind, rows, args.serve, con, now.date())
 
     def shared(owner):
@@ -265,7 +266,7 @@ def path_of(kind, rows, serve, con, today):
     """{owner (lower): (path, why not unreachable, 30-day notice over)} from the site's database and the newest Lifeboat account checks (the live run
     decides again from ArcGIS Online and a fresh recheck)."""
     import delete_live
-    facts = delete_live.Facts(serve)
+    facts = delete_live.facts_for(serve)
     complete = {}
     if con.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'LIFEBOAT_AccountCheck'").fetchone():
         complete = {a.lower(): c for a, c in con.execute("SELECT account, complete FROM LIFEBOAT_AccountCheck "
@@ -377,11 +378,15 @@ def main(argv=None):
     d = sub.add_parser("dry-run", help="record what a run of the set would do (deletes nothing)")
     d.add_argument("--set", required=True)
     d.add_argument("--csv", required=True)
-    d.add_argument("--serve", help="a copy of the site's database: also show which path each owner takes")
+    d.add_argument("--serve", default="postgres",
+                   help="where the facts about accounts and items are read, to show which path each owner takes: postgres "
+                        "(default: the cluster's, through kubectl; D-0182) or a copy of agol-serve.duckdb")
     l_ = sub.add_parser("live", help="run the set against ArcGIS Online: ONLY on the maintainer's go-ahead in chat")
     l_.add_argument("--set", required=True)
     l_.add_argument("--csv", required=True)
-    l_.add_argument("--serve", required=True, help="today's copy of the site's database (agol-serve.duckdb)")
+    l_.add_argument("--serve", default="postgres",
+                    help="where the facts are read: postgres (default: the cluster's, holding today's Entra lookup) or a copy "
+                         "of agol-serve.duckdb made from it")
     l_.add_argument("--confirm", required=True, help="the set id again")
     l_.add_argument("--cap", type=int, default=200, help="most changes (made private, deleted) in this run")
     l_.add_argument("--limit", type=int, help="only the first N rows of the set (the restore test: 1)")
@@ -441,6 +446,10 @@ def main(argv=None):
             traceback.print_exc()
             raise SystemExit(1) from None
         finally:
+            # the ledger into Postgres, whatever happened (D-0182, 3A); the file here stays the record
+            import ledger_pg
+            if ledger_pg.wanted(args.db):
+                ledger_pg.push_file(args.db)
             sys.stdout, sys.stderr = out, err
             print(f"(this output is also in {log_path})")
 

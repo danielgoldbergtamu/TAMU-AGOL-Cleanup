@@ -333,6 +333,8 @@ def compare_sweep():
         import pg_compare_sweep as pcs
         with agol_pg.connect("agol compare sweep") as c:
             print("  " + pcs.report(pcs.compare(c)), flush=True)
+            # and the deletion ledger the workstation copies into Postgres (#289 phase 5, D-0182 3A)
+            print("  " + pcs.report(pcs.compare_ledger(c), "ledger"), flush=True)
     except Exception as e:
         print(f"  sweep against hand-over: not compared ({str(e)[:200]})", flush=True)
 

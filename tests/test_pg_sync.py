@@ -146,6 +146,22 @@ def compare_sweep_and_handover(admin):
     assert (t, agree, not_yet, differ) == ("lifeboat_check", 1, 1, 1) and which[0].startswith("r2 "), out
     assert admin.execute("SELECT runs_differ FROM cmp_job._pg_compare").fetchone()[0] == 1
     assert "1 differ" in pcs.report(out)
+    # the deletion ledger (phase 5): set by set, the workstation's copy (schema ledger) against the hand-over's
+    admin.execute("DROP SCHEMA IF EXISTS cmp_ledger CASCADE")
+    admin.execute("CREATE SCHEMA cmp_ledger")
+    admin.execute("CREATE TABLE cmp_ledger.delete_set (set_id text, reason_code text)")
+    admin.execute("INSERT INTO cmp_ledger.delete_set VALUES ('s1', 'test-delete'), ('s2', 'other')")
+    admin.execute("CREATE TABLE cmp_ledger.delete_action (set_id text, run_id text, target_id text, result text)")
+    admin.execute("INSERT INTO cmp_ledger.delete_action VALUES ('s1', 'x', 'a', 'deleted'), ('s2', 'y', 'b', 'would delete')")
+    admin.execute("CREATE TABLE cmp_job.delete_set (set_id text, reason_code text)")
+    admin.execute("INSERT INTO cmp_job.delete_set VALUES ('s1', 'test-delete')")
+    admin.execute("CREATE TABLE cmp_job.delete_action (set_id text, run_id text, target_id text, result text)")
+    admin.execute("INSERT INTO cmp_job.delete_action VALUES ('s1', 'x', 'a', 'skipped')")
+    led = pcs.compare_ledger(admin, ledger="cmp_ledger", job="cmp_job")
+    got = {t: (a, n, d) for t, a, n, d, _ in led}
+    # s1 agrees in delete_set and differs in delete_action; s2 is not taken in yet in either
+    assert got == {"ledger.delete_set": (1, 1, 0), "ledger.delete_action": (0, 1, 1)}, got
+    assert pcs.compare_ledger(admin, ledger="no_such_schema", job="cmp_job") == []
 
 
 def site_tables(admin):

@@ -26,6 +26,8 @@ import agol_pg  # noqa: E402
 
 # their names in Postgres: lower case (agol_pg_sync.pg_name)
 TABLES = ("lifeboat_check", "lifeboat_runs", "lifeboat_accountcheck", "lifeboat_groupcheck")
+# the deletion ledger's, compared set by set (compare_ledger)
+LEDGER_TABLES = ("delete_set", "delete_action", "delete_restore", "delete_evidence")
 RECORD = ("CREATE TABLE IF NOT EXISTS public._pg_compare (checked_at timestamptz NOT NULL DEFAULT now(), table_name text, "
           "runs_agree integer, runs_not_taken_in integer, runs_differ integer, differing text, code_version text)")
 
@@ -39,28 +41,31 @@ def columns(c, schema, table):
                                     "table_name = %s ORDER BY ordinal_position", (schema, table)).fetchall()]
 
 
-def per_run(c, schema, table, cols, runs):
-    """{run_id: (rows, digest)} for those runs, over those columns."""
+def per_run(c, schema, table, cols, runs, key="run_id"):
+    """{key value: (rows, digest)} for those runs (or sets), over those columns."""
     row = "ROW(" + ", ".join(q(x) for x in cols) + ")::text"
-    sql = (f"SELECT run_id, COUNT(*), md5(string_agg(md5({row}), '' ORDER BY md5({row}))) "
-           f"FROM {q(schema)}.{q(table)} WHERE run_id = ANY(%s) GROUP BY run_id")
+    sql = (f"SELECT {q(key)}, COUNT(*), md5(string_agg(md5({row}), '' ORDER BY md5({row}))) "
+           f"FROM {q(schema)}.{q(table)} WHERE {q(key)} = ANY(%s) GROUP BY {q(key)}")
     return {r[0]: (r[1], r[2]) for r in c.execute(sql, (runs,)).fetchall()}
 
 
-def compare(c, record=True, sweep="sweep", job="public"):
-    """[(table, agree, not_taken_in, differ, [differing runs])] and, with record, each one saved to <job>._pg_compare.
-    sweep, job: the two schemas (other names in the tests)."""
+def has_table(c, schema, table):
+    return bool(c.execute("SELECT 1 FROM information_schema.tables WHERE table_schema = %s AND table_name = %s",
+                          (schema, table)).fetchone())
+
+
+def _compare(c, mine_schema, job, tables, key, runs, label, record):
+    """[(label + table, agree, not_taken_in, differ, [differing])] of each table, run (or set) by run, and recorded."""
     out = []
-    if "sweep_handedover" not in [r[0] for r in c.execute(
-            "SELECT table_name FROM information_schema.tables WHERE table_schema = %s", (sweep,)).fetchall()]:
-        return out
-    runs = [r[0] for r in c.execute(f"SELECT DISTINCT run_id FROM {q(sweep)}.sweep_handedover").fetchall()]
-    for t in TABLES:
-        mine, theirs = columns(c, sweep, t), columns(c, job, t)
-        if "run_id" not in mine or "run_id" not in theirs:
+    for t in tables:
+        mine, theirs = columns(c, mine_schema, t), columns(c, job, t)
+        if key not in mine:
+            continue
+        if key not in theirs:   # not handed over at all yet: every run is "not taken in"
+            out.append((label + t, 0, len(per_run(c, mine_schema, t, mine, runs, key)), 0, []))
             continue
         cols = [x for x in mine if x in theirs]
-        s, j = per_run(c, sweep, t, cols, runs), per_run(c, job, t, cols, runs)
+        s, j = per_run(c, mine_schema, t, cols, runs, key), per_run(c, job, t, cols, runs, key)
         agree, not_yet, differ = 0, 0, []
         for r in runs:
             if r not in s:
@@ -70,8 +75,8 @@ def compare(c, record=True, sweep="sweep", job="public"):
             elif s[r] == j[r]:
                 agree += 1
             else:
-                differ.append(f"{r} ({s[r][0]} rows in the sweep, {j[r][0]} in the job database)")
-        out.append((t, agree, not_yet, len(differ), differ))
+                differ.append(f"{r} ({s[r][0]} rows in {mine_schema}, {j[r][0]} in the job database)")
+        out.append((label + t, agree, not_yet, len(differ), differ))
     if record and out:
         with c.transaction():
             c.execute(RECORD.replace("public.", q(job) + "."))
@@ -82,10 +87,32 @@ def compare(c, record=True, sweep="sweep", job="public"):
     return out
 
 
-def report(out):
+def compare(c, record=True, sweep="sweep", job="public"):
+    """[(table, agree, not_taken_in, differ, [differing runs])] and, with record, each one saved to <job>._pg_compare.
+    sweep, job: the two schemas (other names in the tests)."""
+    if not has_table(c, sweep, "sweep_handedover"):
+        return []
+    runs = [r[0] for r in c.execute(f"SELECT DISTINCT run_id FROM {q(sweep)}.sweep_handedover").fetchall()]
+    return _compare(c, sweep, job, TABLES, "run_id", runs, "", record)
+
+
+def compare_ledger(c, record=True, ledger="ledger", job="public"):
+    """The deletion ledger as the workstation copied it (schema ledger, tools/ledger_pg.py; D-0182, 3A) against what the
+    hand-over brought into the job database, set by set: the same result as compare(), its tables named ledger.*.
+    Nothing to compare until the first copy, or when this role may not read schema ledger yet."""
+    try:
+        if not has_table(c, ledger, "delete_set"):
+            return []
+        sets = [r[0] for r in c.execute(f"SELECT set_id FROM {q(ledger)}.delete_set").fetchall()]
+    except Exception:
+        return []
+    return _compare(c, ledger, job, LEDGER_TABLES, "set_id", sets, "ledger.", record)
+
+
+def report(out, what="sweep"):
     if not out:
-        return "sweep against hand-over: nothing to compare yet (the sweep's tables are not in Postgres)"
-    return "sweep against hand-over: " + "; ".join(
+        return f"{what} against hand-over: nothing to compare yet (its tables are not in Postgres)"
+    return f"{what} against hand-over: " + "; ".join(
         f"{t} {a} runs agree, {n} not taken in yet, {d} differ" + (f" ({', '.join(w[:3])}{' ...' if len(w) > 3 else ''})" if w else "")
         for t, a, n, d, w in out)
 
@@ -95,8 +122,10 @@ def main():
         raise SystemExit("PGHOST, PGDATABASE, PGUSER and PGPASSWORD must be set; nothing was compared")
     with agol_pg.connect("agol compare sweep") as c:
         out = compare(c)
+        led = compare_ledger(c)
     print(report(out), flush=True)
-    return 1 if any(d for _, _, _, d, _ in out) else 0
+    print(report(led, "ledger"), flush=True)
+    return 1 if any(d for _, _, _, d, _ in out + led) else 0
 
 
 if __name__ == "__main__":

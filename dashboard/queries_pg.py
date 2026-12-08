@@ -203,28 +203,6 @@ def lifeboat_flags(c, ids):
     return {i: _LIFEBOAT["flags"][i] for i in ids if i in _LIFEBOAT["flags"]}
 
 
-HOLD_GROUPS = ("affiliation - affiliate", "affiliation - member")
-
-
-def held_accounts(c):
-    """dashboard/entra_hold.held_accounts, in Postgres."""
-    if not has(c, "ENTRA_Membership"):
-        return {}
-    names = {}
-    for table, gid, name in (("hist_entragroupnames", "groupid", "name"), ("entra_group", "group_id", "name")):
-        if has(c, table):
-            for i, n in fetch(c, f"SELECT {gid}, {name} FROM {table}"):
-                if i and n:
-                    names[str(i).strip().lower()] = str(n).strip()
-    groups = {}
-    for key, gid in fetch(c, "SELECT lower(key), lower(group_id) FROM entra_membership WHERE held_now"):
-        n = names.get(gid, "")
-        if n.lower().startswith("affiliation - "):
-            groups.setdefault(key, set()).add(n.lower())
-    return {k: ("affiliate only in Entra" if "affiliation - affiliate" in g else "member only in Entra") + ": held (7 December 2026)"
-            for k, g in groups.items() if g <= set(HOLD_GROUPS)}
-
-
 _HELD = {"key": None, "held": {}}
 
 
@@ -235,6 +213,7 @@ def held_flags(c, ids):
     key = one(c, "SELECT COUNT(*), MAX(last_seen) FROM entra_membership")
     if key != _HELD["key"]:
         by = {}
+        from entra_hold import held_accounts   # one rule, the same SQL on DuckDB and Postgres
         for k, why in held_accounts(c).items():
             by.setdefault(norm(k), {})[k] = why
         _HELD["held"], _HELD["key"] = by, key
