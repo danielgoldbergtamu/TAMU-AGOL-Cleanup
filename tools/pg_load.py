@@ -61,9 +61,37 @@ def cast_for_postgres(column, duck_type):
     return col
 
 
-def tables(con):
-    return [r[0] for r in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' "
-                                      "AND table_type = 'BASE TABLE' ORDER BY 1").fetchall()]
+def tables(con, catalog="src"):
+    return [r[0] for r in con.execute("SELECT table_name FROM information_schema.tables WHERE table_catalog = ? AND "
+                                      "table_schema = 'main' AND table_type = 'BASE TABLE' ORDER BY 1", [catalog]).fetchall()]
+
+
+def load(con, names, target="pg.public", source="src.main"):
+    """Copies each named table from source to target, replacing it there, and compares the row counts. con is a DuckDB
+    connection with the job database attached read-only as src and the destination attached writable. (8 December 2026:
+    the first load opened the job database itself read-only, and DuckDB then attached Postgres read-only too, so every
+    table was refused; nothing was written.) Returns (failed, rows)."""
+    failed, rows_total = [], 0
+    catalog = source.split(".")[0]
+    for name in names:
+        t0 = time.time()
+        try:
+            cols = con.execute("SELECT column_name, data_type FROM information_schema.columns WHERE table_catalog = ? AND "
+                               "table_schema = 'main' AND table_name = ? ORDER BY ordinal_position", [catalog, name]).fetchall()
+            select = ", ".join(cast_for_postgres(c, t) for c, t in cols)
+            con.execute(f"DROP TABLE IF EXISTS {target}.{q(name)}")
+            con.execute(f"CREATE TABLE {target}.{q(name)} AS SELECT {select} FROM {source}.{q(name)}")
+            here = con.execute(f"SELECT COUNT(*) FROM {source}.{q(name)}").fetchone()[0]
+            there = con.execute(f"SELECT COUNT(*) FROM {target}.{q(name)}").fetchone()[0]
+            ok = here == there
+            rows_total += there
+            print(f"  {'ok  ' if ok else 'DIFF'} {name}: {here:,} rows here, {there:,} there, {time.time() - t0:.1f} s", flush=True)
+            if not ok:
+                failed.append(f"{name} (counts differ: {here} and {there})")
+        except Exception as e:   # one table's failure is reported; the others still load
+            print(f"  FAIL {name}: {str(e)[:300]}", flush=True)
+            failed.append(f"{name} ({str(e)[:120]})")
+    return failed, rows_total
 
 
 def main(argv=None):
@@ -75,39 +103,22 @@ def main(argv=None):
     if missing:
         raise SystemExit(f"{', '.join(missing)} not set; nothing was loaded")
 
-    con = db.connect(read_only=True, path=args.db)
+    source = args.db or db.db_path()
+    con = duckdb.connect()   # in memory: the job database read-only, Postgres writable, each attached on its own
     if EXTENSIONS:
         con.execute(f"SET extension_directory = '{EXTENSIONS}'")
+    con.execute(f"ATTACH '{source.replace(chr(39), chr(39) * 2)}' AS src (READ_ONLY)")
     con.execute("LOAD postgres")
     con.execute("ATTACH '' AS pg (TYPE postgres)")   # libpq reads PGHOST, PGDATABASE, PGUSER, PGPASSWORD
     names = [t for t in tables(con) if not args.only or t in args.only]
     started = datetime.datetime.now()
-    print(f"{len(names)} tables from {args.db or os.environ.get('AGOL_DUCKDB') or 'the job database'} "
-          f"to postgres {os.environ['PGHOST']}/{os.environ['PGDATABASE']}", flush=True)
-    failed, rows_total = [], 0
-    for name in names:
-        t0 = time.time()
-        try:
-            cols = con.execute(f"SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'main' "
-                               f"AND table_name = ? ORDER BY ordinal_position", [name]).fetchall()
-            select = ", ".join(cast_for_postgres(c, t) for c, t in cols)
-            con.execute(f"DROP TABLE IF EXISTS pg.public.{q(name)}")
-            con.execute(f"CREATE TABLE pg.public.{q(name)} AS SELECT {select} FROM main.{q(name)}")
-            here = con.execute(f"SELECT COUNT(*) FROM main.{q(name)}").fetchone()[0]
-            there = con.execute(f"SELECT COUNT(*) FROM pg.public.{q(name)}").fetchone()[0]
-            ok = here == there
-            rows_total += there
-            print(f"  {'ok  ' if ok else 'DIFF'} {name}: {here:,} rows here, {there:,} in postgres, {time.time() - t0:.1f} s", flush=True)
-            if not ok:
-                failed.append(f"{name} (counts differ: {here} and {there})")
-        except Exception as e:   # one table's failure is reported; the others still load
-            print(f"  FAIL {name}: {str(e)[:300]}", flush=True)
-            failed.append(f"{name} ({str(e)[:120]})")
+    print(f"{len(names)} tables from {source} to postgres {os.environ['PGHOST']}/{os.environ['PGDATABASE']}", flush=True)
+    failed, rows_total = load(con, names)
     con.execute("CREATE TABLE IF NOT EXISTS pg.public._pg_load_runs (started TIMESTAMP, finished TIMESTAMP, source VARCHAR, "
                 "tables INTEGER, rows BIGINT, failed VARCHAR, code_version VARCHAR)")
     con.execute("INSERT INTO pg.public._pg_load_runs VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [started, datetime.datetime.now(), args.db or os.environ.get("AGOL_DUCKDB") or "", len(names), rows_total,
-                 "; ".join(failed), os.environ.get("AGOL_CODE_VERSION", "")])
+                [started, datetime.datetime.now(), source, len(names), rows_total, "; ".join(failed),
+                 os.environ.get("AGOL_CODE_VERSION", "")])
     print(f"loaded {len(names) - len(failed)} of {len(names)} tables, {rows_total:,} rows, in "
           f"{(datetime.datetime.now() - started).total_seconds() / 60:.1f} min" + (f"; FAILED: {'; '.join(failed)}" if failed else ""), flush=True)
     return 1 if failed else 0

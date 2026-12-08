@@ -30,7 +30,31 @@ def main():
     assert all(any(v.startswith(a) for a in allowed) for v in out.values()), out
     assert out["s"] == out["ls"] == out["m"] == out["e"] == "VARCHAR" and out["tn"] == "TIMESTAMP", out
     assert con.execute(f"SELECT {select} FROM t").fetchone()   # the converted select runs
-    assert p.tables(con) == ["t"]
+    con.close()
+
+    # the load itself, set up as in the cluster: the job database attached read-only, the destination writable. A
+    # second DuckDB file stands in for Postgres (8 December 2026: the first load in the cluster opened the job database
+    # read-only, DuckDB then attached Postgres read-only too, and every table was refused)
+    import tempfile
+    tmp = tempfile.mkdtemp()
+    src, dst = os.path.join(tmp, "job.duckdb"), os.path.join(tmp, "dest.duckdb")
+    c = duckdb.connect(src)
+    c.execute("CREATE TABLE a AS SELECT range AS n, 'x' AS v FROM range(1000)")
+    c.execute("CREATE TABLE b AS SELECT 1::HUGEINT AS h")
+    c.close()
+    con = duckdb.connect()
+    con.execute(f"ATTACH '{src}' AS src (READ_ONLY)")
+    con.execute(f"ATTACH '{dst}' AS pg")
+    assert p.tables(con) == ["a", "b"]
+    failed, rows = p.load(con, p.tables(con), target="pg.main")
+    assert not failed and rows == 1001, (failed, rows)
+    failed, rows = p.load(con, ["a"], target="pg.main")   # again: replaced, not added to
+    assert not failed and rows == 1000 and con.execute("SELECT COUNT(*) FROM pg.main.a").fetchone()[0] == 1000
+    try:
+        con.execute("CREATE TABLE src.main.z (i INTEGER)")
+        raise AssertionError("the job database was writable")
+    except duckdb.Error:
+        pass
     print("pg load: all tests passed")
 
 
