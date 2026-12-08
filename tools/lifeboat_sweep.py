@@ -45,6 +45,13 @@ def log(msg):
     print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
 
 
+def wait_for(seconds, why):
+    """Sleep, telling the site (the heartbeat) until when, so a planned wait is not shown as a stall."""
+    until = datetime.datetime.now().astimezone() + datetime.timedelta(seconds=seconds)
+    lifeboat_check.beat(force=True, state="waiting", why=why, until=until.isoformat(timespec="seconds"))
+    time.sleep(seconds)
+
+
 def year_order(restored_csv, first_year, last_year=None):
     """Restored years first (oldest first), then the others up to this year."""
     last_year = last_year or datetime.date.today().year
@@ -100,6 +107,7 @@ def hand_over(args, label):
 
 def run_and_hand_over(args, label, check_args):
     """One check run, then its results, and those of any run stopped part way, handed over. Returns (checked, items)."""
+    lifeboat_check.beat(force=True, state="reading", batch=label)   # listing the Lifeboat and ArcGIS Online before checking
     run_id, checked, items = lifeboat_check.main(check_args + ["--db", args.db])
     log(f"{label}: {items} items, {checked} checked this time (run {run_id})")
     hand_over(args, label)
@@ -161,7 +169,7 @@ def main(argv=None):
                 except Exception:
                     failed.append(f"owners {b + 1}-{b + len(batch)}")
                     log(f"owners {b + 1}-{b + len(batch)}: failed, retried next pass:\n{traceback.format_exc()}")
-                    time.sleep(args.retry_minutes * 60)
+                    wait_for(args.retry_minutes * 60, "a batch failed: waiting to go on")
         for y in years:
             try:
                 checked, _ = run_and_hand_over(args, str(y), ["--from-year", str(y), "--to-year", str(y), "--batch", str(y)])
@@ -172,14 +180,14 @@ def main(argv=None):
             except Exception:
                 failed.append(y)
                 log(f"{y}: failed, retried next pass:\n{traceback.format_exc()}")
-                time.sleep(args.retry_minutes * 60)
+                wait_for(args.retry_minutes * 60, "a year failed: waiting to go on")
         prune(args.inbox, args.keep_days)
         log(f"pass {passes} done: {checked_pass} items checked" + (f"; failed years {failed}" if failed else ""))
         if args.once:
             return
         if checked_pass == 0 and not failed:
             log(f"nothing new: waiting {args.idle_hours} h")
-            time.sleep(args.idle_hours * 3600)
+            wait_for(args.idle_hours * 3600, "nothing new: waiting")
 
 
 if __name__ == "__main__":

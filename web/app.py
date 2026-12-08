@@ -372,6 +372,32 @@ async def status(request: Request):
     return JSONResponse(json.load(open(path)) if os.path.exists(path) else {"run_id": None})
 
 
+SWEEP_LIVE = "lifeboat-sweep-live.json"   # written by the Lifeboat sweep on this volume (tools/lifeboat_check.beat)
+SWEEP_STALL_MINUTES = {"checking": 30, "reading": 45}   # no word for longer than this: stalled (a planned wait: 30 past its end)
+
+
+@app.get("/api/sweep-live")
+def sweep_live(request: Request):
+    """Where the sweep is right now, from its heartbeat (no hand-over needed), and whether it has stalled: 1A of
+    8 December 2026, after the sweep hung all night with nothing on the site to show it."""
+    require_user(request)
+    import datetime as dt
+    path = os.path.join(OUTPUT_DIR, SWEEP_LIVE)
+    if not os.path.exists(path):
+        return JSONResponse({"state": None}, headers={"Cache-Control": "no-store"})
+    try:
+        b = json.load(open(path, encoding="utf-8"))
+        now = dt.datetime.now(dt.timezone.utc)
+        age = (now - dt.datetime.fromisoformat(b["at"])).total_seconds() / 60
+        if b.get("state") == "waiting" and b.get("until"):
+            stalled = (now - dt.datetime.fromisoformat(b["until"])).total_seconds() / 60 > 30
+        else:
+            stalled = age > SWEEP_STALL_MINUTES.get(b.get("state"), 30)
+    except (ValueError, KeyError, TypeError, OSError):
+        return JSONResponse({"state": "unreadable", "stalled": True}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({**b, "age_minutes": round(age, 1), "stalled": stalled}, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/healthz")
 async def healthz():
     """For the cluster's probes: up, and whether the daily job has published the site's database. No data."""

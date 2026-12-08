@@ -142,6 +142,7 @@ a.pill.fbtn.on { color: var(--current); border-color: currentColor; box-shadow: 
 #removed.rd-single > .card:not(#rd-detail) { display: none; }
 #sweep.sw-single > .card:not(#sw-detail) { display: none; }   /* one part of the sweep: #sw:<what>:<state> */
 .sw-legend { display: flex; gap: 1em; flex-wrap: wrap; font-size: .85em; margin: .3em 0 .6em; } .sw-legend i { display: inline-block; width: .9em; height: .9em; border-radius: 2px; margin-right: .3em; vertical-align: -1px; }
+.sw-stalled { color: var(--limit); border: 1px solid currentColor; border-radius: 6px; padding: 6px 10px; }
 .sw-bar { height: 14px; background: var(--line); border-radius: 7px; overflow: hidden; } .sw-bar > span { display: block; height: 100%; background: var(--current); }   /* a set's own page: #set:<set id> (Dan, 7 December 2026) */   /* an item's own page: #bk:<item id> */
 .bk-detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
 .bk-detail dt { color: var(--ink-2); } .bk-detail dd { margin: 0; overflow-wrap: anywhere; }
@@ -290,7 +291,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     received (the daily run at 06:30, or a hand-over). Click a year, month or test for the owners and items behind it, and download
     them to run through the backup again.</p>
   <div class="tiles" id="sw-tiles"></div></div>
-  <div class="card"><h3>Where the sweep is</h3><div id="sw-queue"></div></div>
+  <div class="card"><h3>Where the sweep is</h3><div id="sw-live"></div><div id="sw-queue"></div></div>
   <div class="card"><h3>Each item's latest check, by year</h3>
     <div class="sw-legend"><span><i style="background:var(--ok)"></i>passed</span><span><i style="background:var(--warn)"></i>in the Lifeboat, a test failed</span><span><i style="background:var(--limit)"></i>not in the Lifeboat</span></div>
     <div class="chart" id="sw-years"></div><div class="tw" id="sw-years-t"></div></div>
@@ -1322,10 +1323,26 @@ function stackbars(el, rows, segs) {   // rows [{label, v: {seg: n}, key}], each
     const go = () => { untip(); location.hash = g.dataset.href; }; g.addEventListener("click", go); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); });
 }
 const MONTHS = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// Right now, from the sweep's heartbeat (live: no hand-over needed). Red when it has stalled (Dan, 8 December 2026, 1A).
+async function sweepLive() {
+  const res = await fetch("/api/sweep-live", { credentials: "same-origin" }).catch(() => null);
+  const L = res && res.ok ? await res.json().catch(() => null) : null, el = $("#sw-live");
+  if (!L || !L.state) { el.innerHTML = '<p class="note">Right now: no word from the sweep yet (it reports from version 7bc2132 on).</p>'; return; }
+  const when = s_ => esc(String(s_ || "").replace("T", " ").slice(0, 16));
+  const what = L.state === "checking" ? `checking ${esc(L.batch || "")}: ${n(L.done || 0)} of ${n(L.items || 0)} items`
+    : L.state === "reading" ? `listing the Lifeboat and ArcGIS Online for ${esc(L.batch || "")}`
+    : L.state === "waiting" ? `${esc(L.why || "waiting")} until ${when(L.until)}` : esc(L.state);
+  el.innerHTML = L.stalled
+    ? `<p class="sw-stalled"><b>STALLED.</b> Nothing from the sweep for ${n(Math.round(L.age_minutes || 0))} minutes (last: ${what}, ${when(L.at)}).
+       It restarts itself after 20 minutes stuck; if this stays, check the pod (kubectl -n agol-cleanup logs deploy/agol-lifeboat-sweep).</p>`
+    : `<p>Right now: ${what} <span class="muted small">(${when(L.at)}, ${n(Math.round(L.age_minutes || 0))} min ago)</span></p>`;
+}
+
 async function sweepView(open) {
   $("#sweep").classList.toggle("sw-single", !!open);
   if (open) return sweepDetail(open);
   $("#sw-detail").hidden = true;
+  sweepLive();
   const X = await apiData("sweep");
   if (!X) { $("#sw-tiles").innerHTML = '<p class="note">The sweep\'s results could not be loaded.</p>'; return; }
   const T = X.totals || {}, Q = X.queue, a = (k, s_) => `<a href="#sw:all:${k}">${s_}</a>`;

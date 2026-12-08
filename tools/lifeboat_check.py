@@ -149,6 +149,26 @@ REQUEST_TIMEOUT = 60   # seconds per request: an item whose service never answer
 # owners 451-475 on 7-8 December 2026, all workers stuck before the first item finished). The process then prints
 # every thread's stack and exits, so the sweep's pod restarts and carries on (unchanged items are reused).
 STALL_SECONDS = 20 * 60
+HEARTBEAT_SECONDS = 30
+_beat_at = [0.0]
+
+
+def beat(force=False, **state):
+    """Where the sweep is, now, for the site: a small JSON file at $LIFEBOAT_HEARTBEAT (on the site's volume, so the
+    site reads it live, with no hand-over). Written at most every HEARTBEAT_SECONDS unless forced; never fails a run.
+    The site calls the sweep stalled when the file is older than its state allows (kubernetes-config, 8 December 2026,
+    after a night lost to a hang: 1A)."""
+    path = os.environ.get("LIFEBOAT_HEARTBEAT")
+    if not path or (not force and time.time() - _beat_at[0] < HEARTBEAT_SECONDS):
+        return
+    _beat_at[0] = time.time()
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "pid": os.getpid(), **state}, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
 SEARCH_LIMIT = 10000   # a portal search returns at most this many results, however it is paged
 
 
@@ -770,6 +790,8 @@ def main(argv=None):
 
     print(f"  checking with {args.workers} workers")
     futures = [pool(args.workers).submit(check_one, a) for a in agol_items]
+    here = {"state": "checking", "batch": args.batch, "queue_size": args.queue_size, "items": len(agol_items)}
+    beat(force=True, done=0, **here)
     try:
         pending, n = set(futures), 0
         while pending:
@@ -797,6 +819,7 @@ def main(argv=None):
                     results[row["item_id"]] = (row["item_owner"], ok, bool(row["owner_substituted"]))
                     checked += 1
                     passed += ok
+                beat(done=n, **here)
                 if n % 10 == 0:
                     print(f"  {n} of {len(agol_items)} ({checked} checked, {reused} unchanged)", flush=True)
     except BaseException:
