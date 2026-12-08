@@ -27,6 +27,12 @@ COPY web/ web/
 # which arcgis needs, and the daily job broke at its first ArcGIS step).
 RUN python -c "import arcgis, arcgis.gis, arcgis.gis.clone, arcgis.features, arcgis.raster, duckdb, pandas, dotenv, fastapi, uvicorn, authlib, six, agol_db; print('imports ok')"
 
+# DuckDB's postgres extension, for tools/pg_load.py (kubernetes-config#289): installed into the image at build time, so
+# nothing is downloaded in the cluster at run time; readable by the app's user.
+ENV DUCKDB_EXTENSION_DIRECTORY=/opt/duckdb-extensions
+RUN python -c "import duckdb, os; c = duckdb.connect(); c.execute(\"SET extension_directory = '\" + os.environ['DUCKDB_EXTENSION_DIRECTORY'] + \"'\"); c.execute('INSTALL postgres'); c.execute('LOAD postgres'); print('postgres extension ok')" \
+    && chmod -R a+rX /opt/duckdb-extensions
+
 RUN useradd --uid 10001 --create-home agol && mkdir -p /data /config && chown agol /data
 USER 10001
 EXPOSE 8000
