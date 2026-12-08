@@ -52,7 +52,27 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(SCRIPT_DIR, ".env"), override=True)
 
 import agol_db as db  # noqa: E402
+import agol_pg  # noqa: E402
+import agol_pg_sync  # noqa: E402
 from TAMU_AGOL_Runs import Run  # noqa: E402
+
+
+def to_postgres(after):
+    """The tables that changed, copied into Postgres (kubernetes-config#289 phase 3, D-0180): after each step and once
+    more at the end. Never stops the run: DuckDB stays the record until phase 6. Nothing where Postgres is not set."""
+    if not agol_pg.configured():
+        return
+    try:
+        con = db.connect()
+    except Exception as e:   # another process has the database (a run going): the next copy takes it
+        print(f"  postgres: not copied after {after} ({str(e)[:160]})", flush=True)
+        return
+    try:
+        r = agol_pg_sync.sync(con, quiet=True)
+        print(f"  postgres, after {after}: {len(r['copied'])} table(s) copied, {r['same']} unchanged, {r['seconds']} s"
+              + (f"; FAILED: {'; '.join(r['failed'])}" if r["failed"] else ""), flush=True)
+    finally:
+        con.close()
 
 
 def step(name, args, run, show=False):
@@ -75,6 +95,7 @@ def step(name, args, run, show=False):
             result = subprocess.run([sys.executable, "-u", *args], cwd=SCRIPT_DIR, stdout=log, stderr=subprocess.STDOUT)
     if hasattr(run, "step_time"):
         run.step_time(name, step_started, datetime.datetime.now(), result.returncode)
+    to_postgres(name)
     if result.returncode != 0:
         tail = open(log_path, encoding="utf-8", errors="replace").read()[-1500:]
         raise RuntimeError(f"step '{name}' failed (exit {result.returncode}); see {log_path}\n{tail}")
@@ -280,6 +301,7 @@ def publish_final():
     result = subprocess.run([sys.executable, "-u", "tools/publish_serving_db.py"], cwd=SCRIPT_DIR)
     if result.returncode != 0:
         print("the final publish failed; the site keeps the copy published during the run")
+    to_postgres("the end of the run")   # the run's own status, and anything written between steps
 
 
 def newest(pattern):

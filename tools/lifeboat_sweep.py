@@ -39,6 +39,8 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lifeboat_check  # noqa: E402
 import lifeboat_export  # noqa: E402
+import agol_pg  # noqa: E402  (importable once lifeboat_check has put the repository on the path)
+import agol_pg_sync  # noqa: E402
 
 
 def log(msg):
@@ -111,7 +113,21 @@ def run_and_hand_over(args, label, check_args):
     run_id, checked, items = lifeboat_check.main(check_args + ["--db", args.db])
     log(f"{label}: {items} items, {checked} checked this time (run {run_id})")
     hand_over(args, label)
+    to_postgres(args)
     return checked, items
+
+
+def to_postgres(args):
+    """The sweep's own tables, copied into Postgres schema sweep after each batch (kubernetes-config#289 phase 3,
+    D-0180), apart from the job database's (which has its own LIFEBOAT_* tables, from the hand-over). The hand-over
+    stays until the two have been compared. Never stops the sweep."""
+    import duckdb
+    if not agol_pg.configured():
+        return
+    with duckdb.connect(args.db) as c:
+        r = agol_pg_sync.sync(c, source="sweep", schema="sweep", quiet=True)
+    log(f"postgres: {len(r['copied'])} table(s) copied, {r['same']} unchanged, {r['seconds']} s"
+        + (f"; FAILED: {'; '.join(r['failed'])}" if r["failed"] else ""))
 
 
 def prune(inbox, keep_days):

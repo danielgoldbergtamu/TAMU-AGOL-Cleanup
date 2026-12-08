@@ -41,6 +41,7 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(os.path.join(REPO, ".env"), override=True)
 import agol_db as db  # noqa: E402
 import agol_pg  # noqa: E402
+import agol_pg_sync  # noqa: E402
 
 from dependency_types import DEFINITION_TYPES, RELATED_TYPES  # noqa: E402  (the site reads them too)
 MAX_BYTES = 20 * 1024 * 1024   # a definition larger than this is not read (an installer took 1,025 s: #280)
@@ -65,6 +66,10 @@ def links_of(text, own_id, catalog, by_url):
 
 
 _local = threading.local()
+# its tables copied into Postgres every 5 minutes while it runs, and at its end (kubernetes-config#289 phase 3, D-0180);
+# the pipeline then copies whatever else changed. AGOL_ItemDeps is about 10 MB: a copy takes a few seconds.
+DEPS_TABLES = ["AGOL_ItemDeps", "AGOL_ItemDepsRead", "AGOL_ItemDepsRuns"]
+COPY_SECONDS = 300
 LIVE_NAME = "item-dependencies-live.json"   # beside the site's database, so the site shows a run as it goes (Dan, 8 Dec 2026)
 
 
@@ -215,6 +220,7 @@ def main(argv=None):
     # what this run has read so far, by item type and by kind of link: the site adds them to the published figures while
     # the run goes (Dan, 8 December 2026: "Why are none of the columns in the table being populated?")
     by_type, by_via = {}, {}
+    copied_at = [time.time()]
 
     def save(results):
         if not results:
@@ -264,6 +270,9 @@ def main(argv=None):
                 save(batch)
                 batch = []
                 record()
+                if time.time() - copied_at[0] >= COPY_SECONDS:   # its tables into Postgres as it goes (#289 phase 3)
+                    agol_pg_sync.sync(con, only=DEPS_TABLES)
+                    copied_at[0] = time.time()
                 print(f"  {n} of {len(todo)} read ({errors} errors, {total_links} links), {(time.time() - t0) / 60:.1f} min", flush=True)
                 live(state="running", read=n, errors=errors, links=total_links, mapped=mapped0 + n - errors, by_type=by_type,
                      by_via=by_via, **base)
@@ -275,6 +284,7 @@ def main(argv=None):
     print(f"read {n} items this time ({errors} errors, {total_links} links) in {(time.time() - t0) / 60:.1f} min; "
           f"read {have} of {eligible} ({100 * have / max(1, eligible):.1f}%)"
           + ("; the rest next run" if n < len(todo) else ""), flush=True)
+    agol_pg_sync.sync(con, only=DEPS_TABLES)
     con.close()
 
 

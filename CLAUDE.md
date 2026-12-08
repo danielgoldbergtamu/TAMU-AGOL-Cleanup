@@ -253,8 +253,15 @@ image, checking a run) is in the private kubernetes-config repository, folder `1
   sweep save every progress report to `live_progress` (newest per run) and `live_progress_log` (all of them), as
   well as to their JSON files. The site takes the newer of the two and pushes changes to the page
   (`/api/live-events`, from Postgres's NOTIFY). Without the PG* variables everything works as before, on the files.
-  Results (the links, the checks) still go only to DuckDB until phase 3. The CI build tests `agol_pg` against a
-  throwaway Postgres (`.github/workflows/image.yml`, job `test-postgres`) before it builds the image.
+  Phase 3 (D-0180: "1a then I want to get us to 1c eventually"): every writer keeps DuckDB, and
+  `agol_pg_sync.sync()` copies each table whose fingerprint changed into Postgres, whole, swapped in in one
+  transaction. It runs after each daily step and at the end of every run (`pipeline_daily.to_postgres`), every
+  5 minutes of the item dependencies run, and after every sweep batch (into schema `sweep`, apart from the job
+  database's `public`). `_pg_sync` holds each table's fingerprint, and `_pg_sync_log` every copy, with how long it
+  took. A failure never stops a writer, because DuckDB stays the record until phase 6. The hand-over inbox stays
+  until the sweep's tables in Postgres have been compared with it. The end state is 1C: every writer in plain
+  Postgres SQL, and no DuckDB file. The CI build tests both modules against a throwaway Postgres
+  (`.github/workflows/image.yml`, job `test-postgres`) before it builds the image.
 - The daily job stops unless its AGOL account can only view (`tools/check_read_only.py`). Never widen
   `agol_db.READ_ONLY_PRIVILEGES` to let it run with more.
 - **The Entra lookup** still needs Dan's Microsoft sign-in, so it runs on his workstation **every Monday, before

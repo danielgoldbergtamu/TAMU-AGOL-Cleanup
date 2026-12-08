@@ -16,8 +16,9 @@ env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/tamu-agol-cleanup
 
 jobs:
-  # The live progress in Postgres (agol_pg.py, kubernetes-config#289 phase 2), tested against a throwaway Postgres of
-  # the cluster's major version before any image is built: saved, replaced, logged, read and heard by a read-only user.
+  # Postgres (kubernetes-config#289), tested against a throwaway Postgres of the cluster's major version before any
+  # image is built: the live progress (agol_pg.py, phase 2: saved, logged, read and heard by a read-only user) and the
+  # copy of changed tables (agol_pg_sync.py, phase 3: copied whole, swapped in, only what changed).
   test-postgres:
     runs-on: ubuntu-24.04
     permissions:
@@ -38,7 +39,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-web.txt
-      - name: Live progress against Postgres
+      - name: Live progress and the copy, against Postgres
         env:
           PGHOST: localhost
           PGPORT: "5432"
@@ -48,7 +49,9 @@ jobs:
           SESSION_SECRET: test-only
           AGOL_WEB_ENV: development   # the site imported with sign-in off, for the test only
           AUTH_DISABLED: "1"
-        run: python tests/test_pg_live.py
+        run: |
+          python tests/test_pg_live.py
+          python tests/test_pg_sync.py
 
   build-and-push:
     needs: test-postgres
