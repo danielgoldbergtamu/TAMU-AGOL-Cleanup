@@ -44,7 +44,9 @@ These come from the project's experience and are not optional:
    then delete. An approved contract is not a completed backup.
 2. **Deprecate before deleting.** Set an item private first and keep its hooks in maps and
    groups. Give dependants a week to reply. Do not shorten that because a deadline is close.
-   **The one exception is the unreachable owner** (Dan, 7 December 2026; kubernetes-config#237). An account skips the
+   **The one exception is the unreachable owner** (Dan, 7 December 2026; kubernetes-config#237). **It is OFF until an
+   org-wide dependency map exists** (`UNREACHABLE_PATH_ON = False` in `tools/delete_live.py`; Dan, 8 December 2026, 1A,
+   kubernetes-config#279): its safeguard below sees only items with a Lifeboat copy that the sweep has reached. An account skips the
    private-and-wait week **and** the 30-day notice only when all of these hold:
    - **not in Entra** on the newest lookup ("no current affiliation" is not enough: those people can be reached);
    - **no supervisor ever recorded** for them (`HIST_Supervisors`);

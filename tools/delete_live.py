@@ -42,6 +42,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
 
 LONG_GONE_YEARS = 3      # 1A "for now": dropped once the old data is cleaned out
+# The unreachable path (no week, no notice) is off until an org-wide dependency map exists: its safeguard, "nobody current
+# depends on it", sees only items with a Lifeboat copy that the sweep has reached (kubernetes-config#279; Dan, 8 December
+# 2026, 1A). Every owner takes the normal path, private first and the week, meanwhile.
+UNREACHABLE_PATH_ON = False
 DEPRECATE_DAYS = 7       # rule 2: a week for dependants to reply
 DEFAULT_CAP = 200        # changes (made private, deleted) per run
 TAMU_DOMAINS = ("tamu.edu", "tamus.edu")
@@ -147,7 +151,7 @@ def unreachable(user, facts, today, live=None, account_complete=None):
     live: the account as read from ArcGIS Online now ({"email", "idp", "last_login", "created"}), else the site's copy.
     account_complete: this run's Lifeboat account check (None: not checked, a failure)."""
     a, live = facts.account(user), live or {}
-    why = []
+    why = [] if UNREACHABLE_PATH_ON else ["the unreachable path is off until the org-wide dependency map exists (#279)"]
     if a.get("classification") != NOT_IN_ENTRA:
         why.append(f"in Entra ({a.get('classification') or 'not in the site'})")
     addrs = addresses(live.get("email"), live.get("idp"), a.get("email"))
