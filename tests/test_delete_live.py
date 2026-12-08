@@ -364,8 +364,9 @@ def main():
              "sample": [[{"name": "a"}, "[1.0, 2.0]"]]}
 
     class P:
-        def __init__(self, features=10):
-            self.features, self.shared = features, None
+        def __init__(self, features=10, held_by="boss"):
+            self.features, self.shared, self.held_by = features, None, held_by
+        def owner_of(self, item): return self.held_by
         def in_agol(self, iid): return False
         def lifeboat_item(self, iid): return types.SimpleNamespace(id=iid, type="Feature Service", which="lb")
         def clone(self, lb, owner): return types.SimpleNamespace(id="new1", type="Feature Service", which="agol"), ["new1"]
@@ -380,13 +381,16 @@ def main():
     sid_own = c_sid = duckdb.connect(ledger).execute("SELECT set_id FROM DELETE_Action WHERE target_id = 'own1' AND result = 'deleted'").fetchone()[0]
     r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P(features=9), now=NOW, out_dir=tmp))
     assert r[("own1", "restore-check")][:1] == ("failed",) and "counts" in r[("own1", "restore-check")][2]
+    # the copy left with the administrator who ran it (7 December 2026): the restore-check fails on its owner
+    r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P(held_by="admin_tamu"), now=NOW, out_dir=tmp))
+    assert r[("own1", "restore-check")][0] == "failed" and "owner" in r[("own1", "restore-check")][2], r
     p_ = P()
     r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=p_, now=NOW, out_dir=tmp))
     assert r[("own1", "restore")][0] == "restored" and "new1" in r[("own1", "restore")][2] and "1 group(s) no longer exist" in r[("own1", "restore")][2]
     assert r[("own1", "restore-check")][0] == "passed", r
     assert p_.shared == ("public", ["g1", "gone"])
     c = duckdb.connect(ledger)
-    assert c.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE passed) FROM DELETE_Restore").fetchone() == (2, 1)
+    assert c.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE passed) FROM DELETE_Restore").fetchone() == (3, 1)
     c.close()
     for iid, msg in [("own2", "has not deleted"), ("q1", "has not deleted"), ("own1", "restored already")]:
         try:

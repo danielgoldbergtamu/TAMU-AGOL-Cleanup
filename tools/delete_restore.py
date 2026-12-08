@@ -58,7 +58,20 @@ class Portals:
         mine = [n for n in new if n.type == lb_item.type] or new
         if not mine:
             raise RuntimeError("clone_items made nothing")
-        return mine[0], [n.id for n in new]
+        # clone_items(owner=...) put the copies in the signed-in administrator's own content, not the owner's (7 December
+        # 2026, both restore tests): each copy is given to the owner, and the restore-check tests who holds it
+        for n in new:
+            self.give_to(n, owner)
+        return self.agol.content.get(mine[0].id), [n.id for n in new]
+
+    def give_to(self, item, owner):
+        """The item, given to owner (root folder) if someone else holds it. Only the restored copies are given."""
+        if (item.owner or "").lower() != owner.lower():
+            if not item.reassign_to(owner):
+                raise RuntimeError(f"could not give {item.id} to {owner}")
+
+    def owner_of(self, item):
+        return self.agol.content.get(item.id).owner
 
     def share(self, item, access, group_ids):
         """(groups shared with, groups that no longer exist)."""
@@ -108,6 +121,41 @@ def compare_restored(r, l):
         tests["files"] = r.get("size") == l.get("size")
         detail["size"] = [r.get("size"), l.get("size")]
     return tests, detail
+
+
+def give_back(set_id, item_id, ledger_db, confirm, portals=None):
+    """A copy an earlier restore left in the administrator's content, given to its owner (the 7 December 2026 bug in
+    Portals.clone). Only the copies DELETE_Restore records for this set and item. Changes ArcGIS Online: run only on
+    the maintainer's go-ahead in chat."""
+    import delete_live
+    from delete_ledger import connect
+    if confirm != set_id:
+        delete_live.refuse(f"--confirm must repeat the set id ({set_id}).")
+    with connect(ledger_db) as con:
+        r = con.execute("SELECT restored_id, owner, title_of FROM (SELECT d.restored_id, d.owner, "
+                        "(SELECT a.title FROM DELETE_Action a WHERE a.set_id = d.set_id AND a.target_id = d.item_id LIMIT 1) AS title_of, d.restored_at "
+                        "FROM DELETE_Restore d WHERE d.set_id = ? AND d.item_id = ?) ORDER BY restored_at DESC LIMIT 1", [set_id, item_id]).fetchone()
+    if not r:
+        delete_live.refuse(f"set {set_id} has no restore of {item_id}.")
+    new_id, owner, title = r
+    if portals is None:
+        import lifeboat_check
+        portals = Portals(db.agol_gis(personal=True), lifeboat_check.lifeboat_gis())
+    item = portals.agol.content.get(new_id)
+    if item is None:
+        delete_live.refuse(f"the restored copy {new_id} is not in ArcGIS Online.")
+    before = item.owner
+    portals.give_to(item, owner)
+    after = portals.owner_of(item)
+    ok = (after or "").lower() == owner.lower()
+    now = datetime.datetime.now()
+    with connect(ledger_db) as con:
+        delete_live.ensure_columns(con)
+        con.execute(f"INSERT INTO DELETE_Action ({', '.join(delete_live.ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(delete_live.ACTION_COLUMNS))})",
+                    [set_id, f"{now:%Y%m%d-%H%M%S}-give-back", "give-back", "item", item_id, title, owner, None, None, None, None,
+                     "give to owner", "given" if ok else "failed", f"restored copy {new_id}: held by {before}, now by {after}", now, None, None, None])
+    print(f"restored copy {new_id}: held by {before}, now by {after}" + ("" if ok else ": FAILED"))
+    return ok
 
 
 def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir=None):
@@ -163,6 +211,10 @@ def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir
             print(f"checking the restored copy {new.id} against the Lifeboat copy ...", flush=True)
             rf, lf = portals.facts(new), portals.facts(lb_item)
             tests, detail = compare_restored(rf, lf)
+            if hasattr(portals, "owner_of"):   # the copy is the owner's, not the administrator's who ran the restore
+                held_by = portals.owner_of(new)
+                tests["owner"] = (held_by or "").lower() == owner.lower()
+                detail["owner"] = [held_by, owner]
             ok = all(v for v in tests.values() if v is not None)
             failed = ", ".join(k for k, v in tests.items() if v is False)
             ev = {"restored_at": datetime.datetime.now().isoformat(timespec="seconds"), "set_id": set_id, "item_id": item_id,

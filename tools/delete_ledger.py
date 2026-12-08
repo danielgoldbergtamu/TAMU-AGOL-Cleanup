@@ -311,6 +311,12 @@ def restore(args):
     delete_restore.restore(args.set, args.item, args.db, args.confirm)
 
 
+def give_back(args):
+    """A restored copy an earlier restore left in the administrator's content, given to its owner (7 December 2026)."""
+    import delete_restore
+    delete_restore.give_back(args.set, args.item, args.db, args.confirm)
+
+
 def undo(args):
     """Puts back what a make-private or disable run changed, or with --all-runs every run of the set, newest first. Only on
     the maintainer's go-ahead in chat."""
@@ -388,9 +394,14 @@ def main(argv=None):
     r_.add_argument("--set", required=True)
     r_.add_argument("--item", required=True, help="the deleted item's id")
     r_.add_argument("--confirm", required=True, help="the set id again")
+    g_ = sub.add_parser("give-back", help="give a restored copy left in the administrator's content to its owner: ONLY on "
+                                          "the maintainer's go-ahead in chat")
+    g_.add_argument("--set", required=True)
+    g_.add_argument("--item", required=True, help="the deleted item's id (its restored copy is found in DELETE_Restore)")
+    g_.add_argument("--confirm", required=True, help="the set id again")
     sub.add_parser("list", help="the recorded sets")
     args = ap.parse_args(argv)
-    run = {"new-set": new_set, "dry-run": dry_run, "live": live, "undo": undo, "restore": restore, "list": list_sets}[args.cmd]
+    run = {"new-set": new_set, "dry-run": dry_run, "live": live, "undo": undo, "restore": restore, "give-back": give_back, "list": list_sets}[args.cmd]
     if args.cmd == "list":
         return run(args)
     # Everything a command prints, errors and tracebacks included, also goes to a log file, so a run that stops part way

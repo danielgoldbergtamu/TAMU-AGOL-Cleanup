@@ -93,7 +93,12 @@ are done by this project, not GEO Jobe Backup My Org, which is being replaced as
 --set <id> --item <deleted id> --confirm <id>` copies an item this ledger deleted from the Lifeboat (read-only) into
 ArcGIS Online under its owner, shares it as it was, and checks it against its Lifeboat copy with the backup check's own
 tests (`DELETE_Restore`, sealed evidence). The copy gets a new item id. `tools/lifeboat_check.py --items <ids>` checks
-given items, whatever their year.
+given items, whatever their year. **`clone_items(owner=...)` does not give the copy to the owner**: it lands in the
+content of the administrator who ran the restore (7 December 2026, both restore tests). The restore now gives each copy
+to its owner and tests who holds it ("owner" in the restore-check). `delete_ledger.py give-back --set <id> --item
+<deleted id> --confirm <id>` gives a copy an earlier restore left behind to its owner. It changes ArcGIS Online, so
+it needs the maintainer's go-ahead in chat. The restore also checks that the copy works as it did before the delete
+(`tools/item_works.py`, `DELETE_Works`, kubernetes-config#258).
 
 **Making content private, and disabling accounts** (kubernetes-config#239; decided 7 December 2026, 1A-5A). The same
 ledger and the same audit trail as a delete: `new-set --operation make-private` (every item the account owns that is
