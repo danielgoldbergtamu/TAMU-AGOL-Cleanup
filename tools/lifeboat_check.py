@@ -85,6 +85,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agol_db as db  # noqa: E402
+import agol_pg  # noqa: E402
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 FULL_CHECK_VERSION = 11   # 11: full evidence on every check, passed or not (7 Dec 2026, kubernetes-config#236); 10: owner substituted (7 Dec 2026; only items that failed the owner test are checked again); 9: group members a note, group owner required; 8: the Lifeboat list read past 10,000 items (7 Dec 2026). Raise when a test changes, so every item is checked again
@@ -191,18 +192,21 @@ def beat(force=False, **state):
     """Where the sweep is, now, for the site: a small JSON file at $LIFEBOAT_HEARTBEAT (on the site's volume, so the
     site reads it live, with no hand-over). Written at most every HEARTBEAT_SECONDS unless forced; never fails a run.
     The site calls the sweep stalled when the file is older than its state allows (kubernetes-config, 8 December 2026,
-    after a night lost to a hang: 1A)."""
+    after a night lost to a hang: 1A). Also saved to Postgres where it is configured (agol_pg; #289 phase 2)."""
     path = os.environ.get("LIFEBOAT_HEARTBEAT")
-    if not path or (not force and time.time() - _beat_at[0] < HEARTBEAT_SECONDS):
+    if not (path or agol_pg.configured()) or (not force and time.time() - _beat_at[0] < HEARTBEAT_SECONDS):
         return
     _beat_at[0] = time.time()
-    try:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "pid": os.getpid(), **state}, f)
-        os.replace(tmp, path)
-    except OSError:
-        pass
+    state = {"at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "pid": os.getpid(), **state}
+    if path:
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+    agol_pg.publish("lifeboat-sweep", state)   # and to Postgres, which tells the site at once (#289 phase 2)
 SEARCH_LIMIT = 10000   # a portal search returns at most this many results, however it is paged
 
 

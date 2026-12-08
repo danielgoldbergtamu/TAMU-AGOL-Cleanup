@@ -18,14 +18,14 @@ WORKDIR /app
 COPY requirements.txt requirements-web.txt ./
 RUN pip install -r requirements.txt -r requirements-web.txt
 
-COPY agol_db.py pipeline_daily.py TAMU_AGOL_*.py ./
+COPY agol_db.py agol_pg.py pipeline_daily.py TAMU_AGOL_*.py ./
 COPY dashboard/ dashboard/
 COPY tools/ tools/
 COPY web/ web/
 
 # The build fails if anything the daily job or the site imports is missing (5 November 2026: a new build lacked six,
 # which arcgis needs, and the daily job broke at its first ArcGIS step).
-RUN python -c "import arcgis, arcgis.gis, arcgis.gis.clone, arcgis.features, arcgis.raster, duckdb, pandas, dotenv, fastapi, uvicorn, authlib, six, agol_db; print('imports ok')"
+RUN python -c "import arcgis, arcgis.gis, arcgis.gis.clone, arcgis.features, arcgis.raster, duckdb, pandas, dotenv, fastapi, uvicorn, authlib, six, psycopg, agol_db, agol_pg; print('imports ok')"
 
 # DuckDB's postgres extension, for tools/pg_load.py (kubernetes-config#289): installed into the image at build time, so
 # nothing is downloaded in the cluster at run time; readable by the app's user.

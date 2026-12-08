@@ -40,6 +40,7 @@ sys.path.insert(0, REPO)
 from dotenv import load_dotenv  # noqa: E402
 load_dotenv(os.path.join(REPO, ".env"), override=True)
 import agol_db as db  # noqa: E402
+import agol_pg  # noqa: E402
 
 from dependency_types import DEFINITION_TYPES, RELATED_TYPES  # noqa: E402  (the site reads them too)
 MAX_BYTES = 20 * 1024 * 1024   # a definition larger than this is not read (an installer took 1,025 s: #280)
@@ -68,15 +69,18 @@ LIVE_NAME = "item-dependencies-live.json"   # beside the site's database, so the
 
 
 def live(**state):
-    """Where this run is, for the site's Item dependencies page (written at the start, every 200 items and at the end)."""
+    """Where this run is, for the site's Item dependencies page (written at the start, every 200 items and at the end):
+    to the JSON file, and to Postgres where it is configured (agol_pg)."""
+    state = {"at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), **state}
     try:
         path = os.environ.get("AGOL_DEPS_LIVE") or os.path.join(db.output_dir(), LIVE_NAME)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), **state}, f)
+            json.dump(state, f)
         os.replace(path + ".tmp", path)
     except OSError:
         pass
+    agol_pg.publish("item-dependencies", state)   # and to Postgres, which tells the site at once (#289 phase 2)
 
 
 def session():

@@ -247,6 +247,14 @@ image, checking a run) is in the private kubernetes-config repository, folder `1
   Every part drills down (`#sw:<year | year-month | test-name | all>:<missing | failed | problems | passed>`) to its
   owners and items, with CSV downloads to send the Lifeboat team for re-copying ("so they can be re-run with the
   backup tool again"). Dan wants to see the sweep's status there and no longer ask.
+- **PostgreSQL (kubernetes-config#289, Dan 8 December 2026, 6A), moved over in phases.** Phase 1:
+  `tools/pg_load.py` copies every table of the job database into the cluster's Postgres, on demand
+  (`22-postgres-load.ps1`); nothing reads that copy yet. Phase 2 (`agol_pg.py`): the item dependencies run and the
+  sweep save every progress report to `live_progress` (newest per run) and `live_progress_log` (all of them), as
+  well as to their JSON files. The site takes the newer of the two and pushes changes to the page
+  (`/api/live-events`, from Postgres's NOTIFY). Without the PG* variables everything works as before, on the files.
+  Results (the links, the checks) still go only to DuckDB until phase 3. The CI build tests `agol_pg` against a
+  throwaway Postgres (`.github/workflows/image.yml`, job `test-postgres`) before it builds the image.
 - The daily job stops unless its AGOL account can only view (`tools/check_read_only.py`). Never widen
   `agol_db.READ_ONLY_PRIVILEGES` to let it run with more.
 - **The Entra lookup** still needs Dan's Microsoft sign-in, so it runs on his workstation **every Monday, before

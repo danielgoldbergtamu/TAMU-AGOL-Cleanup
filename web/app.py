@@ -21,6 +21,7 @@ Settings (environment, or .env beside the repository):
 
 Run:  uvicorn web.app:app --host 0.0.0.0 --port 8000
 """
+import asyncio
 import json
 import os
 import secrets
@@ -35,7 +36,7 @@ import duckdb
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, Response, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, Response, JSONResponse, RedirectResponse, StreamingResponse
 from starlette.middleware.sessions import SessionMiddleware
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,7 +49,9 @@ SERVE_DB = "agol-serve.duckdb"
 CACHE_DIR = os.environ.get("AGOL_WEB_CACHE_DIR") or tempfile.gettempdir()   # this pod's own copy of the database
 DB_MEMORY = os.environ.get("AGOL_WEB_DB_MEMORY", "512MB")                    # DuckDB's limit, below the pod's
 sys.path.insert(0, os.path.join(REPO, "dashboard"))
+sys.path.insert(0, REPO)
 import queries  # noqa: E402
+import agol_pg  # noqa: E402
 
 DEV = os.environ.get("AGOL_WEB_ENV") == "development"
 AUTH_DISABLED = os.environ.get("AUTH_DISABLED") == "1"
@@ -372,6 +375,80 @@ async def status(request: Request):
     return JSONResponse(json.load(open(path)) if os.path.exists(path) else {"run_id": None})
 
 
+def newest_report(job, paths):
+    """A run's newest report: from Postgres (agol_pg, #289 phase 2) or its JSON file, whichever was written last
+    (a run on an image from before phase 2 writes only the file). None when there is neither; "unreadable" when the
+    only one there cannot be read. The report says where it came from ("source")."""
+    import datetime as dt
+    found = []
+    pg = agol_pg.latest(job)
+    if pg and pg.get("at"):
+        found.append({**pg, "source": "postgres"})
+    bad = False
+    for path in paths:
+        if os.path.exists(path):
+            try:
+                found.append({**json.load(open(path, encoding="utf-8")), "source": "file"})
+            except (ValueError, OSError):
+                bad = True
+    found = [b for b in found if isinstance(b.get("at"), str)]
+    if not found:
+        return "unreadable" if bad else None
+    try:
+        return max(found, key=lambda b: dt.datetime.fromisoformat(b["at"]))
+    except (ValueError, TypeError):
+        return "unreadable"
+
+
+# Pushed to the page (#289 phase 2): a background thread listens to Postgres; each report a run saves bumps its job's
+# count here, and every open page's stream (/api/live-events) sees the change within a second and redraws that part.
+_live_seen = {job: 0 for job in agol_pg.JOBS}
+_live_stop = threading.Event()
+
+
+def _on_live(job):
+    for j in ([job] if job in _live_seen else list(_live_seen)):   # None (connected again): everything
+        _live_seen[j] += 1
+
+
+@app.on_event("startup")
+def _start_listener():
+    if agol_pg.configured():
+        threading.Thread(target=agol_pg.listen, args=(_on_live, _live_stop), daemon=True, name="pg-listen").start()
+
+
+@app.on_event("shutdown")
+def _stop_listener():
+    _live_stop.set()
+
+
+@app.get("/api/live-events")
+async def live_events(request: Request):
+    """Server-sent events: "live" with the jobs that reported, as they report. Off (204) where Postgres is not
+    configured: the page then asks every 15 seconds, as before."""
+    require_user(request)
+    if not agol_pg.configured():
+        return Response(status_code=204)
+
+    async def stream():
+        seen, quiet = dict(_live_seen), 0
+        yield "retry: 10000\n\n"
+        while not await request.is_disconnected():
+            changed = [j for j, v in _live_seen.items() if seen.get(j) != v]
+            if changed:
+                seen = dict(_live_seen)
+                yield f"event: live\ndata: {json.dumps(changed)}\n\n"
+                quiet = 0
+            elif quiet >= 20:
+                yield ": still here\n\n"   # keeps the connection open through the proxy
+                quiet = 0
+            quiet += 1
+            await asyncio.sleep(1)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 SWEEP_LIVE = "lifeboat-sweep-live.json"   # written by the Lifeboat sweep on this volume (tools/lifeboat_check.beat)
 SWEEP_STALL_MINUTES = {"checking": 7, "reading": 45}   # no word for longer than this: stalled (a planned wait: 30 past its end)
 
@@ -382,11 +459,12 @@ def sweep_live(request: Request):
     8 December 2026, after the sweep hung all night with nothing on the site to show it."""
     require_user(request)
     import datetime as dt
-    path = os.path.join(OUTPUT_DIR, SWEEP_LIVE)
-    if not os.path.exists(path):
+    b = newest_report("lifeboat-sweep", [os.path.join(OUTPUT_DIR, SWEEP_LIVE)])
+    if b is None:
         return JSONResponse({"state": None}, headers={"Cache-Control": "no-store"})
+    if b == "unreadable":
+        return JSONResponse({"state": "unreadable", "stalled": True}, headers={"Cache-Control": "no-store"})
     try:
-        b = json.load(open(path, encoding="utf-8"))
         now = dt.datetime.now(dt.timezone.utc)
         age = (now - dt.datetime.fromisoformat(b["at"])).total_seconds() / 60
         if b.get("state") == "waiting" and b.get("until"):
@@ -409,13 +487,13 @@ def deps_live(request: Request):
     (no word for 10 minutes: it writes every 200 items)."""
     require_user(request)
     import datetime as dt
-    # the newer of the two names: a run started on an image from before the rename writes the old one
-    paths = [p_ for p_ in (os.path.join(OUTPUT_DIR, DEPS_LIVE), os.path.join(OUTPUT_DIR, DEPS_LIVE_OLD)) if os.path.exists(p_)]
-    path = max(paths, key=os.path.getmtime) if paths else None
-    if not path:
+    # the file under both names: a run started on an image from before the rename writes the old one
+    b = newest_report("item-dependencies", [os.path.join(OUTPUT_DIR, DEPS_LIVE), os.path.join(OUTPUT_DIR, DEPS_LIVE_OLD)])
+    if b is None:
         return JSONResponse({"state": None}, headers={"Cache-Control": "no-store"})
+    if b == "unreadable":
+        return JSONResponse({"state": "unreadable"}, headers={"Cache-Control": "no-store"})
     try:
-        b = json.load(open(path, encoding="utf-8"))
         age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(b["at"])).total_seconds() / 60
     except (ValueError, KeyError, TypeError, OSError):
         return JSONResponse({"state": "unreadable"}, headers={"Cache-Control": "no-store"})

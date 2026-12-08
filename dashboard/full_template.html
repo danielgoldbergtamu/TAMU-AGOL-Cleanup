@@ -1367,9 +1367,11 @@ const DEPS_START = 'cd "C:\\TAMU\\kubernetes-config\\10. AGOL Cleanup"; .\\18-it
 let DEPS_X = null;   // the published progress, kept so the live line and tiles can be redrawn on their own
 // the live part, redrawn every 15 seconds while the page is open (Dan, 8 December 2026: "Why is the dependency page not
 // updating in real time as the progress goes?")
-async function depsLive() {
-  const res = await fetch("/api/deps-live", { credentials: "same-origin", cache: "no-store" }).catch(() => null);
-  const L = res && res.ok ? await res.json().catch(() => null) : null;
+let DEPS_L = null;   // the newest live report, kept so the tiles can be redrawn without asking for it again
+async function depsLive(ask = true) {
+  if (ask) { const res = await fetch("/api/deps-live", { credentials: "same-origin", cache: "no-store" }).catch(() => null);
+    DEPS_L = res && res.ok ? await res.json().catch(() => null) : null; }
+  const L = DEPS_L;
   const when = s_ => esc(String(s_ || "").replace("T", " ").slice(0, 16));
   let left = "";
   if (L && L.state === "running" && L.read > 0 && L.started && L.at) {
@@ -1381,7 +1383,8 @@ async function depsLive() {
     : `<p>${L.state === "running" ? "<b>Running now</b>" : "Last run: " + esc(L.state)}: ${n(L.read || 0)} of ${n(L.todo || 0)} new or changed items read,
        ${n(L.errors || 0)} errors, ${n(L.links || 0)} links${left}; ${n(L.at_once || 0)} at once, ${L.max_minutes ? "up to " + n(L.max_minutes) + " min" : "until done"}
        <span class="muted small">(started ${when(L.started)}, last word ${when(L.at)})</span></p>`)
-    + '<p class="muted small">Updates every 15 seconds while this page is open; the run reports every 200 items.</p>';
+    + (pushed ? '<p class="muted small">Updates as the run reports, every 200 items.</p>'
+              : '<p class="muted small">Updates every 15 seconds while this page is open; the run reports every 200 items.</p>');
   const X = DEPS_X;
   if (!X) return;
   // while a run goes (or until its results are published), its own counts by type and kind of link are added to the
@@ -1410,10 +1413,11 @@ async function depsLive() {
 async function depsView() {
   $("#dp-cmd").textContent = DEPS_START;
   $("#dp-copy").onclick = e => navigator.clipboard.writeText(DEPS_START).then(() => { const w = e.target.textContent; e.target.textContent = "Copied"; setTimeout(() => e.target.textContent = w, 1500); });
-  depsLive();
+  const asked = depsLive();   // the live report, asked for once
   const X = DEPS_X = await apiData("dependencies");
   if (!X) { $("#dp-tiles").innerHTML = '<p class="note">The item dependencies could not be loaded.</p>'; return; }
-  depsLive();   // also draws the tiles, the type table and the link kinds, live
+  await asked;
+  depsLive(false);   // drawn again with the published figures: the tiles, the type table and the link kinds, live
   table("#dp-runs", [{ h: "Started", k: "started" }, { h: "Finished", k: "finished" }, { h: "How it ended", f: r => esc(r.status || "") },
     { h: "Minutes", n: 1, f: r => r.minutes == null ? "" : n(r.minutes) }, { h: "Per minute", n: 1, f: r => r.per_minute == null ? "" : n(r.per_minute) },
     { h: "Read", n: 1, f: r => n(r.read) }, { h: "Of", n: 1, f: r => n(r.todo) },
@@ -1553,13 +1557,24 @@ function route() {
   if (inside) document.getElementById(h).scrollIntoView(); else scrollTo(0, 0);
 }
 addEventListener("hashchange", route);
-// the live lines (item dependencies, the sweep's "Right now") refresh every 15 seconds while their page is showing
-// and the tab is visible; nothing else is fetched again
+// The live lines (item dependencies, the sweep's "Right now"): redrawn the moment a run reports, pushed by the site
+// from Postgres (kubernetes-config#289 phase 2), while their page is showing and the tab is visible. Without the push
+// (not connected, or a site without Postgres) they are asked for every 15 seconds instead; with it, once a minute only,
+// so "minutes ago" and a stall (a run that has stopped reporting sends nothing) still show. Nothing else is fetched again.
+const LIVE_DRAW = { "item-dependencies": () => { if (!$("#deps").hidden) depsLive(); },
+  "lifeboat-sweep": () => { if (!$("#sweep").hidden && !$("#sweep").classList.contains("sw-single")) sweepLive(); } };
+var pushed = false, lastDraw = 0;   // var: depsLive reads it, and may run before this line
+const drawLive = jobs => { if (document.hidden) return; lastDraw = Date.now(); jobs.forEach(j => LIVE_DRAW[j] && LIVE_DRAW[j]()); };
+if (window.EventSource) {
+  const es = new EventSource("/api/live-events");
+  es.addEventListener("open", () => { pushed = true; });
+  es.addEventListener("error", () => { pushed = false; });   // the browser connects again by itself (unless the site said 204)
+  es.addEventListener("live", e => { try { drawLive(JSON.parse(e.data)); } catch (_) {} });
+}
 setInterval(() => {
-  if (document.hidden) return;
-  if (!$("#deps").hidden) depsLive();
-  else if (!$("#sweep").hidden && !$("#sweep").classList.contains("sw-single")) sweepLive();
+  if (Date.now() - lastDraw >= (pushed ? 60000 : 15000) - 500) drawLive(Object.keys(LIVE_DRAW));
 }, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastDraw > 15000) drawLive(Object.keys(LIVE_DRAW)); });
 
 /* Current accounts (overview, and each college and department view). */
 function currentTiles(el, C, inUnit) {
