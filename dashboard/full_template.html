@@ -1361,10 +1361,11 @@ async function sweepDetail(key) {
   if (!res || !res.ok) { $("#sw-about").textContent = "Nothing to show for this."; return; }
   const X = adopt(await res.json());
   $("#sw-about").textContent = `${n(X.items.length)} items of ${n(X.owners.length)} owners, each item's latest check. The items CSV has each item's id, owner, year and what failed, to run through the backup again.`;
-  table("#sw-owners", [{ h: "Owner", w: 1, f: o => who(o.owner, "", false) }, { h: "Items", n: 1, f: o => n(o.items) },
+  const signin = v => v ? esc(v) : muted("never");
+  table("#sw-owners", [{ h: "Owner", w: 1, f: o => who(o.owner, "", false) }, { h: "Last sign-in", f: o => signin(o.last_login) }, { h: "Items", n: 1, f: o => n(o.items) },
     { h: "Not in the Lifeboat", n: 1, f: o => n(o.missing || 0) }, { h: "A test failed", n: 1, f: o => n(o.failed || 0) }], X.owners);
   table("#sw-items", [{ h: "Item", w: 1, f: x => `${itemLink(x.item_id, x.title)}<br><span class="muted small">${esc(x.item_type || "")}</span>` },
-    { h: "Owner", w: 1, f: x => who(x.owner, "", false) }, { h: "Created", k: "created" }, { h: "Result", f: x => esc(STATE[x.state] || x.state) },
+    { h: "Owner", w: 1, f: x => who(x.owner, "", false) }, { h: "Owner's last sign-in", f: x => signin(x.owner_last_login) }, { h: "Created", k: "created" }, { h: "Result", f: x => esc(STATE[x.state] || x.state) },
     { h: "Failed", w: 1, f: x => esc(x.failed_tests || "") }, { h: "Checked", k: "checked_at" }, { h: "", f: x => `<a href="#bk:${encodeURIComponent(x.item_id)}">backup check</a>` }], X.items);
   $("#sw-csv").onclick = () => rowsCsv(`lifeboat-sweep_${key.replace(/[^\w-]+/g, "_")}_items.csv`, X.items);
   $("#sw-ocsv").onclick = () => rowsCsv(`lifeboat-sweep_${key.replace(/[^\w-]+/g, "_")}_owners.csv`, X.owners);

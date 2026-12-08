@@ -907,11 +907,19 @@ def sweep_items(con, named, key):
     items = rows(con, f"""SELECT item_id, title, item_type, item_owner AS owner, CAST(created AS DATE) AS created, backup_year,
         CASE WHEN passed THEN 'passed' WHEN found = false THEN 'missing' ELSE 'failed' END AS state, failed_tests,
         CAST(checked_at AS VARCHAR) AS checked_at, run_id, agol_url, lifeboat_url FROM {L} ORDER BY lower(item_owner), created""", params)
+    # each owner's last sign-in (Dan, 7 December 2026: "include the last login of the user on all of the sweeps pages")
+    login = {}
+    if has(con, "DASH_Account"):
+        names = sorted({(x["owner"] or "").lower() for x in items})
+        if names:
+            login = {u: str(l or "")[:10] for u, l in con.execute(
+                "SELECT lower(user), last_login FROM DASH_Account WHERE lower(user) IN (SELECT unnest(?))", [names]).fetchall()}
     for x in items:
         x["created"], x["checked_at"] = str(x["created"] or ""), (x["checked_at"] or "")[:16]
+        x["owner_last_login"] = login.get((x["owner"] or "").lower(), "")
     owners = {}
     for x in items:
-        o = owners.setdefault((x["owner"] or "").lower(), {"owner": x["owner"], "items": 0, "missing": 0, "failed": 0})
+        o = owners.setdefault((x["owner"] or "").lower(), {"owner": x["owner"], "last_login": x["owner_last_login"], "items": 0, "missing": 0, "failed": 0})
         o["items"] += 1
         o[x["state"]] = o.get(x["state"], 0) + 1
     return {"edition": "full", "key": key, "items": items, "owners": sorted(owners.values(), key=lambda o: -o["items"]),
