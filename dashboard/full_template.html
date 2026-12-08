@@ -480,6 +480,9 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   </div>
   <div class="card"><h3>Sets</h3><div class="tw" id="rd-sets"></div></div>
   <div class="card" id="rd-detail" hidden><h3 id="rd-h"></h3><p class="note" id="rd-about"></p>
+    <h4>What happened to each</h4><p class="note small">Every target of the set: the newest outcome of each step. A restored copy is a new item; the deleted one stays deleted.</p>
+    <div class="tw" id="rd-targets"></div>
+    <h4>Each run in full</h4>
     <div class="selbar"><label>Run <select id="rd-run"></select></label><button type="button" id="rd-csv">Download CSV of this run</button><a class="pill fbtn" id="rd-evidence" href="#">Download the set's evidence (CSV)</a></div>
     <div class="tw" id="rd-actions"></div></div>
 </section>
@@ -951,15 +954,20 @@ function batchCsv(kind, rows) {
   a.download = `PROPOSED-deletions_batch-${kind}_${stamp}.csv`;
   document.body.appendChild(a); a.click(); a.remove();
 }
+let batchDropped = [];   // what the last look at the batch took out of it, for the note
 async function batchView() {
-  const b = batchGet();
   // What the ledger has deleted already (Removals done): the batch lives in this browser and did not know, so the first
-  // test's deleted map stayed in it and nearly went into the next set file (Dan, 7 December 2026, 2A). Such rows are
-  // marked and left out of the set file and the totals.
+  // test's deleted map stayed in it. Marking it and leaving it out of the set file (2A, 7 December 2026) still confused:
+  // "it is confusing that it is still in the list" (Dan, same night). Such rows are now taken out of the batch, with a
+  // note naming them.
   const done = {};
   const L = await apiData("removals_done");
   for (const acts of Object.values((L && L.actions) || {}))
     for (const a of acts) if (a.phase === "live" && a.result === "deleted" && !done[a.target_id]) done[a.target_id] = `${a.at.slice(0, 10)}, set ${a.set_id}`;
+  const b = batchGet(), dropped = [];
+  for (const kind of ["items", "accounts"]) for (const [id, r] of Object.entries(b[kind] || {}))
+    if (done[id]) { dropped.push({ kind, id, title: kind === "items" ? (r.title || id) : (r.user || id), when: done[id] }); delete b[kind][id]; }
+  if (dropped.length) { batchPut(b); batchDropped = dropped; }
   // The badge beside each item reads D.lifeboat, which holds only the items of views fetched in this visit; the batch
   // is drawn from this browser's copy, so its rows' own record of the check fills the gaps (an item that passed showed
   // "not checked", 7 December 2026).
@@ -967,25 +975,25 @@ async function batchView() {
     (D.lifeboat = D.lifeboat || {})[r.item_id] = [r.lifeboat_backup, String(r.lifeboat_checked || "").slice(0, 10), ""];
   for (const kind of ["items", "accounts"]) {
     const all = Object.values(b[kind]), key = r => kind === "items" ? r.item_id : r.key;
-    const gone = all.filter(r => done[key(r)]), rows = all.filter(r => !done[key(r)]), sum = k => rows.reduce((a, r) => a + (+r[k] || 0), 0);
+    const rows = all, sum = k => rows.reduce((a, r) => a + (+r[k] || 0), 0), gone = batchDropped.filter(d => d.kind === kind);
     const box = $(`#batch-${kind}-sum`);
     box.innerHTML = `<b>${n(rows.length)} ${kind}</b>${rows.length ? ` &middot; feature ${gb(sum("feature_gb"))} &middot; file ${gb(sum("file_gb"))}`
         + (kind === "items" ? ` &middot; ${n(new Set(rows.map(r => r.owner)).size)} owners` : ` &middot; ${n(sum("lb_backed"))} of ${n(sum("lb_items"))} items backed up`) : ' <span class="muted">Empty.</span>'}
-      ${gone.length ? `<p class="note"><b>${n(gone.length)} already deleted</b> (marked below): left out of the set file and these totals. Remove them from the batch.</p>` : ""}
+      ${gone.length ? `<p class="note"><b>Taken out of the batch: ${n(gone.length)} already deleted</b> (see Removals done): ${gone.map(d => `${esc(d.title)} (${esc(d.when)})`).join("; ")}.</p>` : ""}
       <div><button type="button" data-a="csv"${rows.length ? "" : " disabled"}>Download as a set file</button><button type="button" data-a="empty"${all.length ? "" : " disabled"}>Empty</button></div>`;
     box.querySelector('[data-a="csv"]').onclick = () => batchCsv(kind, rows);
     box.querySelector('[data-a="empty"]').onclick = () => { if (!confirm(`Empty the ${all.length} ${kind} from the batch?`)) return; const x = batchGet(); x[kind] = {}; batchPut(x); batchView(); };
     const rm = r => `<button type="button" class="pill fbtn" data-rm="${esc(kind === "items" ? r.item_id : r.key)}">remove</button>`;
     const added = r => esc(String(r.added_to_batch).slice(0, 16).replace("T", " ")) + `<br><span class="muted small">${esc(r.from_page || "")}</span>`;
     table(`#batch-${kind}`, kind === "items"
-      ? [{ h: "Item", f: r => `${itemLink(r.item_id, r.title)}${done[r.item_id] ? ` <span class="pill">already deleted ${esc(done[r.item_id])}</span>` : ""}<br><span class="muted small">${esc(r.item_type)}</span>`, w: 1 },
+      ? [{ h: "Item", f: r => `${itemLink(r.item_id, r.title)}<br><span class="muted small">${esc(r.item_type)}</span>`, w: 1 },
          { h: "Backup check", f: r => bkLinks(r.item_id, !!r.lifeboat_backup) },  /* only checked items can be in the batch */ { h: "Owner", f: r => who(r.owner, "", true, true), w: 1 },
          { h: "Owner status", f: r => r.owner_status ? pill(r.owner_status) : "" }, { h: "Shared", f: r => esc(r.share || "") }, { h: "Year", n: 1, k: "backup_year" },
          { h: "Feature", n: 1, f: r => gb(r.feature_gb) }, { h: "File", n: 1, f: r => gb(r.file_gb) }, { h: "Added", f: added }, { h: "", f: rm }]
-      : [{ h: "Account", f: r => who(r.user, "", false) + (done[r.key] ? ` <span class="pill">already deleted ${esc(done[r.key])}</span>` : ""), w: 1 }, { h: "Classification", f: r => r.classification ? pill(r.classification) : "" },
+      : [{ h: "Account", f: r => who(r.user, "", false), w: 1 }, { h: "Classification", f: r => r.classification ? pill(r.classification) : "" },
          { h: "Last sign-in", f: r => r.last_login ? esc(String(r.last_login).slice(0, 10)) : muted("never") }, { h: "Items", n: 1, f: r => n(r.items || 0) },
          { h: "Backed up", n: 1, f: r => r.lb_items ? `${n(r.lb_backed)} of ${n(r.lb_items)}` : muted("no items") }, { h: "Feature", n: 1, f: r => gb(r.feature_gb) },
-         { h: "Groups owned", n: 1, f: r => n(r.groups_owned || 0) }, { h: "Added", f: added }, { h: "", f: rm }], [...gone, ...rows]);
+         { h: "Groups owned", n: 1, f: r => n(r.groups_owned || 0) }, { h: "Added", f: added }, { h: "", f: rm }], rows);
     $(`#batch-${kind}`).onclick = e => { const id = e.target?.dataset?.rm; if (!id) return; const x = batchGet(); delete x[kind][id]; batchPut(x); batchView(); };
   }
 }
@@ -1146,6 +1154,30 @@ async function removedView() {
     $("#rd-about").innerHTML = `<b>${esc(s.reason_code)}</b>: ${esc(s.reason_text)}<br>Approved by ${esc(s.approved_by)} on ${esc(s.approved_on)}: `
       + `<q>${esc(s.approval_quote)}</q><br><span class="muted small">From ${esc(s.source_file)} (SHA-256 ${esc(s.source_sha256.slice(0, 12))}…)`
       + `${s.criteria ? `; ${esc(s.criteria)}` : ""}</span>`;
+    // one row per target: the newest outcome of each step (Dan, 7 December 2026: "what was attempted/deleted in a set
+    // and its outcome, along with if it was restored or not")
+    const per = {};
+    for (const a of [...acts].reverse()) {   // oldest first, so the newest of each step wins
+      const t = per[a.target_id] = per[a.target_id] || { a, steps: {} };
+      t.a = { ...t.a, title: a.title || t.a.title, owner: t.a.owner || a.owner, item_type: t.a.item_type || a.item_type };
+      t.steps[a.phase] = a;
+    }
+    const step = (t, ph, word) => { const a = t.steps[ph]; if (!a) return muted(word || "not run");
+      return `<b>${esc(ph === "dry-run" ? a.action : (a.result || a.action))}</b> <span class="muted small">${esc(a.at)}</span>${a.message ? `<br><span class="small">${esc(a.message)}</span>` : ""}`; };
+    const rs = (X.restores || {})[set] || {};
+    const restored = t => { const list = rs[t.a.target_id] || [];
+      if (!list.length) return t.steps.restore ? step(t, "restore") : muted("not restored");
+      return list.map(r => `${r.passed ? '<span class="bk-ok">restored</span>' : '<b class="bk-bad">restore failed its checks</b>'} ${esc(r.restored_at)}`
+        + `<br>${r.restored_url ? `<a href="${esc(r.restored_url)}" target="_blank" rel="noopener">${esc(r.restored_id)}</a>` : esc(r.restored_id || "")}`
+        + (r.failed_tests ? `<br><span class="small">${esc(r.failed_tests)}</span>` : "")).join("<hr>")
+        + (t.steps.restore?.message ? `<br><span class="small">${esc(t.steps.restore.message.replace(/\bas [0-9a-f]{32} \([^)]*\);?\s*/, ""))}</span>` : ""); };
+    table("#rd-targets", [{ h: s.kind === "items" ? "Item" : "Account", w: 1, f: t => t.a.target_kind === "item" ? `${itemLink(t.a.target_id, t.a.title)}<br><span class="muted small">${esc(t.a.item_type || "")}</span>` : who(t.a.owner) },
+      ...(s.kind === "items" ? [{ h: "Owner", w: 1, f: t => who(t.a.owner, "", false) }] : []),
+      { h: "Dry run", w: 1, f: t => step(t, "dry-run") }, { h: DONE_WORD[s.operation || "delete"] === "removed" ? "Deleted" : "Live run", w: 1, f: t => step(t, "live") },
+      { h: "Restored", w: 1, f: restored }, { h: "Checks", w: 1, f: t => t.steps["restore-check"] || t.steps["works-check"]
+          ? [["restore-check", "copy"], ["works-check", "works"]].filter(([p]) => t.steps[p]).map(([p, w]) => `${w}: <b>${esc(t.steps[p].result)}</b>${t.steps[p].message ? `<br><span class="small">${esc(t.steps[p].message)}</span>` : ""}`).join("<br>")
+          : muted("none") },
+      { h: "Given back", w: 1, f: t => t.steps["give-back"] ? step(t, "give-back") : muted("no") }], Object.values(per));
     $("#rd-run").innerHTML = s.runs.map(r => `<option value="${esc(r.run_id)}">${esc(r.phase)} ${esc(r.at)}</option>`).join("");
     const draw = () => {
       const rows = acts.filter(a => a.run_id === $("#rd-run").value);

@@ -64,7 +64,10 @@ accounts AS (
   SELECT 'account' AS kind, lower("Username") AS id, NULL AS title, 'account' AS item_type, lower("Username") AS owner,
          MAX(last_seen) AS last_seen, NULL::DOUBLE AS feature_gb, NULL::DOUBLE AS file_gb
   FROM job.HIST_OrganizationMembers GROUP BY lower("Username")),
-gone AS (SELECT * FROM (SELECT * FROM items UNION ALL BY NAME SELECT * FROM accounts) WHERE last_seen < (SELECT d FROM newest))
+-- gone from the newest snapshot, or deleted by a live run since it was taken (the snapshot is read at 06:30; a delete
+-- that evening was missing from this list until the next morning, 7 December 2026)
+gone AS (SELECT * FROM (SELECT * FROM items UNION ALL BY NAME SELECT * FROM accounts)
+         WHERE last_seen < (SELECT d FROM newest) OR id IN (SELECT target_id FROM live))
 SELECT g.kind, g.id, g.title, g.item_type, g.owner, g.last_seen,
        COALESCE(CAST(lv.acted_at AS DATE), (SELECT MIN(d) FROM days WHERE d > g.last_seen)) AS removed_by,
        COALESCE(lv.reason_code, 'removed outside the cleanup') AS reason_code, lv.reason_text, lv.set_id,

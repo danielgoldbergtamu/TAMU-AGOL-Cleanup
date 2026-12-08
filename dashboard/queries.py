@@ -797,7 +797,15 @@ def removals_done(con, named):
             else:
                 v["skip"] += 1
         s_["runs"] = sorted(runs.values(), key=lambda v: v["at"], reverse=True)
-    return {"edition": "full", "sets": sets, "actions": by_set,
+    # each restored copy (delete_restore.py), so a set shows where every item went back (Dan, 7 December 2026: "if it
+    # was restored or not")
+    restores = {}
+    if has(con, "DELETE_Restore"):
+        for x in rows(con, """SELECT set_id, item_id, restored_id, restored_url, owner, restored_at, passed, failed_tests
+                              FROM DELETE_Restore ORDER BY restored_at"""):
+            x["restored_at"] = str(x["restored_at"] or "")[:16]
+            restores.setdefault(x["set_id"], {}).setdefault(x["item_id"], []).append(x)
+    return {"edition": "full", "sets": sets, "actions": by_set, "restores": restores,
             **lookups(con, [a["owner"] for a in acts] + [a["target_id"] for a in acts])}
 
 
