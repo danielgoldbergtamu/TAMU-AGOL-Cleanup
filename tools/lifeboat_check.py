@@ -79,7 +79,7 @@ import sys
 import threading
 import time
 import warnings
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import pandas as pd
 
@@ -145,6 +145,10 @@ def lifeboat_gis():
 
 
 REQUEST_TIMEOUT = 60   # seconds per request: an item whose service never answers is recorded as failed, not waited on
+# No item finishing for this long means the workers are stuck past every request timeout (the sweep sat 10 hours on
+# owners 451-475 on 7-8 December 2026, all workers stuck before the first item finished). The process then prints
+# every thread's stack and exits, so the sweep's pod restarts and carries on (unchanged items are reused).
+STALL_SECONDS = 20 * 60
 SEARCH_LIMIT = 10000   # a portal search returns at most this many results, however it is paged
 
 
@@ -767,23 +771,34 @@ def main(argv=None):
     print(f"  checking with {args.workers} workers")
     futures = [pool(args.workers).submit(check_one, a) for a in agol_items]
     try:
-        for n, fut in enumerate(as_completed(futures), 1):
-            kind, row, ok = fut.result()
-            if kind == "reused":
-                reused += 1
-                passed += bool(row["passed"])
-                results[row["item_id"]] = (None, bool(row["passed"]), bool(row.get("owner_substituted")))
-            else:
-                frame = pd.DataFrame([row])
-                for k in TESTS + ["passed"]:
-                    frame[k] = frame[k].astype("object")
-                with dblock:
-                    db.write(con, "LIFEBOAT_Check", frame, mode="append", types=types)   # saved as it goes
-                results[row["item_id"]] = (row["item_owner"], ok, bool(row["owner_substituted"]))
-                checked += 1
-                passed += ok
-            if n % 10 == 0:
-                print(f"  {n} of {len(agol_items)} ({checked} checked, {reused} unchanged)", flush=True)
+        pending, n = set(futures), 0
+        while pending:
+            done, pending = wait(pending, timeout=STALL_SECONDS, return_when=FIRST_COMPLETED)
+            if not done:
+                import faulthandler
+                print(f"  STALLED: no item finished in {STALL_SECONDS // 60} minutes ({n} of {len(agol_items)} done). "
+                      "Every thread's stack follows; exiting so the sweep restarts.", flush=True)
+                faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+                sys.stderr.flush()
+                os._exit(75)
+            for fut in done:
+                n += 1
+                kind, row, ok = fut.result()
+                if kind == "reused":
+                    reused += 1
+                    passed += bool(row["passed"])
+                    results[row["item_id"]] = (None, bool(row["passed"]), bool(row.get("owner_substituted")))
+                else:
+                    frame = pd.DataFrame([row])
+                    for k in TESTS + ["passed"]:
+                        frame[k] = frame[k].astype("object")
+                    with dblock:
+                        db.write(con, "LIFEBOAT_Check", frame, mode="append", types=types)   # saved as it goes
+                    results[row["item_id"]] = (row["item_owner"], ok, bool(row["owner_substituted"]))
+                    checked += 1
+                    passed += ok
+                if n % 10 == 0:
+                    print(f"  {n} of {len(agol_items)} ({checked} checked, {reused} unchanged)", flush=True)
     except BaseException:
         for f_ in futures:
             f_.cancel()
