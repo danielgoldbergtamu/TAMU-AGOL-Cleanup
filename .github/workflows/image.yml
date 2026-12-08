@@ -46,6 +46,8 @@ jobs:
           PGUSER: test
           PGPASSWORD: test-only
           SESSION_SECRET: test-only
+          AGOL_WEB_ENV: development   # the site imported with sign-in off, for the test only
+          AUTH_DISABLED: "1"
         run: python tests/test_pg_live.py
 
   build-and-push:
