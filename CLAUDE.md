@@ -94,10 +94,16 @@ are done by this project, not GEO Jobe Backup My Org, which is being replaced as
 ArcGIS Online under its owner, shares it as it was, and checks it against its Lifeboat copy with the backup check's own
 tests (`DELETE_Restore`, sealed evidence). The copy gets a new item id. `tools/lifeboat_check.py --items <ids>` checks
 given items, whatever their year. **`clone_items(owner=...)` does not give the copy to the owner**: it lands in the
-content of the administrator who ran the restore (7 December 2026, both restore tests). The restore now gives each copy
-to its owner and tests who holds it ("owner" in the restore-check). `delete_ledger.py give-back --set <id> --item
-<deleted id> --confirm <id>` gives a copy an earlier restore left behind to its owner. It changes ArcGIS Online, so
-it needs the maintainer's go-ahead in chat. The restore also checks that the copy works as it did before the delete
+content of the administrator who ran the restore (7 December 2026, both restore tests). **Where a restore goes is
+chosen at run time** (Dan, 7 December 2026), with `--to`:
+- `owner`: the owner's account, root folder. Refused if the account no longer exists.
+- `me`: the account running the restore, in a folder named for the owner, created if missing. "If the original user
+  gets deleted, it will not be possible to put the content back into their account."
+- `auto` (the default): `owner` if the account still exists, otherwise `me`.
+
+The restore-check's "owner" test checks the account and the folder. `delete_ledger.py give-back --set <id> --item
+<deleted id> --confirm <id> [--to ...]` moves a copy an earlier restore left behind to the same place. It changes
+ArcGIS Online, so it needs the maintainer's go-ahead in chat. The restore also checks that the copy works as it did before the delete
 (`tools/item_works.py`, `DELETE_Works`, kubernetes-config#258).
 
 **Making content private, and disabling accounts** (kubernetes-config#239; decided 7 December 2026, 1A-5A). The same

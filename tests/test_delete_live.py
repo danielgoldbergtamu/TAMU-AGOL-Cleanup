@@ -364,12 +364,16 @@ def main():
              "sample": [[{"name": "a"}, "[1.0, 2.0]"]]}
 
     class P:
-        def __init__(self, features=10, held_by="boss"):
-            self.features, self.shared, self.held_by = features, None, held_by
-        def owner_of(self, item): return self.held_by
+        def __init__(self, features=10, held_by=None, owner_exists=True):
+            self.features, self.shared, self.held_by, self.owner_exists, self.placed = features, None, held_by, owner_exists, None
+        def me(self): return "admin_tamu"
+        def user_exists(self, name): return self.owner_exists
+        def where(self, item): return self.held_by or self.placed
         def in_agol(self, iid): return False
         def lifeboat_item(self, iid): return types.SimpleNamespace(id=iid, type="Feature Service", which="lb")
-        def clone(self, lb, owner): return types.SimpleNamespace(id="new1", type="Feature Service", which="agol"), ["new1"]
+        def clone(self, lb, owner, folder=None):
+            self.placed = (owner, folder or "")
+            return types.SimpleNamespace(id="new1", type="Feature Service", which="agol"), ["new1"]
         def share(self, item, access, gids):
             self.shared = (access, gids)
             return [g for g in gids if g != "gone"], [g for g in gids if g == "gone"]
@@ -382,8 +386,21 @@ def main():
     r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P(features=9), now=NOW, out_dir=tmp))
     assert r[("own1", "restore-check")][:1] == ("failed",) and "counts" in r[("own1", "restore-check")][2]
     # the copy left with the administrator who ran it (7 December 2026): the restore-check fails on its owner
-    r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P(held_by="admin_tamu"), now=NOW, out_dir=tmp))
+    r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P(held_by=("admin_tamu", "")), now=NOW, out_dir=tmp))
     assert r[("own1", "restore-check")][0] == "failed" and "owner" in r[("own1", "restore-check")][2], r
+    # --to (Dan, 7 December 2026): an owner whose account is gone gets it in the runner's folder named for them
+    p_gone = P(owner_exists=False)
+    r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=p_gone, now=NOW, out_dir=tmp))
+    assert p_gone.placed == ("admin_tamu", "boss") and "admin_tamu's folder boss" in r[("own1", "restore")][2], r
+    assert r[("own1", "restore-check")][0] == "passed", r
+    c = duckdb.connect(ledger)
+    c.execute("DELETE FROM DELETE_Restore WHERE passed")   # so the restores below are not refused as done already
+    c.close()
+    try:
+        delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P(owner_exists=False), now=NOW, out_dir=tmp, to="owner")
+        raise AssertionError("not refused")
+    except SystemExit as e:
+        assert "no longer has an account" in str(e), e
     p_ = P()
     r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=p_, now=NOW, out_dir=tmp))
     assert r[("own1", "restore")][0] == "restored" and "new1" in r[("own1", "restore")][2] and "1 group(s) no longer exist" in r[("own1", "restore")][2]

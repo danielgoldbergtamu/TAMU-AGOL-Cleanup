@@ -53,7 +53,13 @@ class Portals:
     def lifeboat_item(self, iid):
         return self.lb.content.get(iid)
 
-    def clone(self, lb_item, owner):
+    def me(self):
+        return self.agol.users.me.username
+
+    def user_exists(self, name):
+        return self.agol.users.get(name) is not None
+
+    def clone(self, lb_item, owner, folder=None):
         new = self.agol.content.clone_items([lb_item], owner=owner, copy_data=True)
         mine = [n for n in new if n.type == lb_item.type] or new
         if not mine:
@@ -61,17 +67,34 @@ class Portals:
         # clone_items(owner=...) put the copies in the signed-in administrator's own content, not the owner's (7 December
         # 2026, both restore tests): each copy is given to the owner, and the restore-check tests who holds it
         for n in new:
-            self.give_to(n, owner)
+            self.place(n, owner, folder)
         return self.agol.content.get(mine[0].id), [n.id for n in new]
 
-    def give_to(self, item, owner):
-        """The item, given to owner (root folder) if someone else holds it. Only the restored copies are given."""
+    def place(self, item, owner, folder=None):
+        """The item put where the restore sends it: owner's root folder, or (folder given) that folder of owner's,
+        created if missing. Only restored copies are placed."""
+        if folder:
+            self.agol.content.folders.create(folder, owner=owner, exist_ok=True)
         if (item.owner or "").lower() != owner.lower():
-            if not item.reassign_to(owner):
+            if not item.reassign_to(owner, folder):
                 raise RuntimeError(f"could not give {item.id} to {owner}")
+        elif folder:
+            item.move(self.agol.content.folders.get(folder, owner=owner))
+
+    def give_to(self, item, owner):
+        self.place(item, owner)
+
+    def where(self, item):
+        """(the account holding the item, its folder's name or "" for the root folder)."""
+        it = self.agol.content.get(item.id)
+        name = ""
+        if getattr(it, "ownerFolder", None):
+            r = self.agol._con.get(f"{self.agol._portal.resturl}content/users/{it.owner}", {"f": "json"})
+            name = next((f["title"] for f in r.get("folders", []) if f["id"] == it.ownerFolder), it.ownerFolder)
+        return it.owner, name
 
     def owner_of(self, item):
-        return self.agol.content.get(item.id).owner
+        return self.where(item)[0]
 
     def share(self, item, access, group_ids):
         """(groups shared with, groups that no longer exist)."""
@@ -123,7 +146,7 @@ def compare_restored(r, l):
     return tests, detail
 
 
-def give_back(set_id, item_id, ledger_db, confirm, portals=None):
+def give_back(set_id, item_id, ledger_db, confirm, portals=None, to="auto"):
     """A copy an earlier restore left in the administrator's content, given to its owner (the 7 December 2026 bug in
     Portals.clone). Only the copies DELETE_Restore records for this set and item. Changes ArcGIS Online: run only on
     the maintainer's go-ahead in chat."""
@@ -144,22 +167,34 @@ def give_back(set_id, item_id, ledger_db, confirm, portals=None):
     item = portals.agol.content.get(new_id)
     if item is None:
         delete_live.refuse(f"the restored copy {new_id} is not in ArcGIS Online.")
-    before = item.owner
-    portals.give_to(item, owner)
-    after = portals.owner_of(item)
-    ok = (after or "").lower() == owner.lower()
+    before = portals.where(item)
+    exists = portals.user_exists(owner)
+    if to == "owner" and not exists:
+        delete_live.refuse(f"{owner} no longer has an account; use --to me.")
+    dest_owner, dest_folder = (owner, None) if to == "owner" or (to == "auto" and exists) else (portals.me(), owner)
+    portals.place(item, dest_owner, dest_folder)
+    after = portals.where(item)
+    ok = (after[0] or "").lower() == dest_owner.lower() and (after[1] or "") == (dest_folder or "")
     now = datetime.datetime.now()
     with connect(ledger_db) as con:
         delete_live.ensure_columns(con)
         con.execute(f"INSERT INTO DELETE_Action ({', '.join(delete_live.ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(delete_live.ACTION_COLUMNS))})",
                     [set_id, f"{now:%Y%m%d-%H%M%S}-give-back", "give-back", "item", item_id, title, owner, None, None, None, None,
-                     "give to owner", "given" if ok else "failed", f"restored copy {new_id}: held by {before}, now by {after}", now, None, None, None])
-    print(f"restored copy {new_id}: held by {before}, now by {after}" + ("" if ok else ": FAILED"))
+                     "give to owner" if dest_folder is None else "move to folder", "given" if ok else "failed", f"restored copy {new_id}: was {before[0]} {before[1] or '(root)'}, now {after[0]} {after[1] or '(root)'}", now, None, None, None])
+    print(f"restored copy {new_id}: was {before}, now {after}" + ("" if ok else ": FAILED"))
     return ok
 
 
-def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir=None):
-    """Restores one item this ledger deleted. Returns the result rows."""
+DESTINATIONS = ("auto", "owner", "me")
+
+
+def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir=None, to="auto"):
+    """Restores one item this ledger deleted. Returns the result rows.
+    to (Dan, 7 December 2026, chosen at run time): "owner", the owner's account (root folder), refused if it no longer
+    exists; "me", the account running the restore, in a folder named for the owner (an owner whose account is gone
+    cannot have it back); "auto", the owner if the account still exists, otherwise "me"."""
+    if to not in DESTINATIONS:
+        raise SystemExit(f"--to is one of {', '.join(DESTINATIONS)}")
     import delete_live
     from delete_ledger import connect
     now = now or datetime.datetime.now()
@@ -185,6 +220,11 @@ def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir
         portals = Portals(db.agol_gis(personal=True), lifeboat_check.lifeboat_gis())
     if portals.in_agol(item_id):
         delete_live.refuse(f"{item_id} is in ArcGIS Online (perhaps restored from the recycle bin); nothing to restore.")
+    exists = portals.user_exists(owner)
+    if to == "owner" and not exists:
+        delete_live.refuse(f"{owner} no longer has an account; restore with --to me (a folder named {owner} in your content).")
+    dest_owner, dest_folder = (owner, None) if to == "owner" or (to == "auto" and exists) else (portals.me(), owner)
+    where_to = f"{owner}'s content" if dest_folder is None else f"{dest_owner}'s folder {dest_folder}" + ("" if exists else f" ({owner} has no account)")
     run_id = f"{now:%Y%m%d-%H%M%S}-restore"
     out_dir = out_dir or os.path.join(db.reports_dir(), "runs", run_id)
     os.makedirs(out_dir, exist_ok=True)
@@ -201,24 +241,24 @@ def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir
         record("restore", "restore failed", f"the Lifeboat copy {lb_id} is not in the Lifeboat")
     else:
         try:
-            print(f"copying it to ArcGIS Online under {owner} ...", flush=True)
-            new, made = portals.clone(lb_item, owner)
+            print(f"copying it to ArcGIS Online, into {where_to} ...", flush=True)
+            new, made = portals.clone(lb_item, dest_owner, dest_folder)
             shared, missing = portals.share(new, access, gids)
             new_url = portals.item_url("agol", new.id)
-            record("restore", "restored", f"as {new.id} ({new_url}); shared {access or 'private'}"
+            record("restore", "restored", f"as {new.id} ({new_url}) in {where_to}; shared {access or 'private'}"
                    + (f" and with {len(shared)} group(s)" if shared else "") + (f"; {len(missing)} group(s) no longer exist" if missing else "")
                    + (f"; {len(made) - 1} more item(s) copied with it: {', '.join(i for i in made if i != new.id)}" if len(made) > 1 else ""))
             print(f"checking the restored copy {new.id} against the Lifeboat copy ...", flush=True)
             rf, lf = portals.facts(new), portals.facts(lb_item)
             tests, detail = compare_restored(rf, lf)
-            if hasattr(portals, "owner_of"):   # the copy is the owner's, not the administrator's who ran the restore
-                held_by = portals.owner_of(new)
-                tests["owner"] = (held_by or "").lower() == owner.lower()
-                detail["owner"] = [held_by, owner]
+            if hasattr(portals, "where"):   # the copy is where --to sent it (not left with whoever ran the restore)
+                held_by, in_folder = portals.where(new)
+                tests["owner"] = (held_by or "").lower() == dest_owner.lower() and (in_folder or "") == (dest_folder or "")
+                detail["owner"] = {"held_by": held_by, "folder": in_folder, "expected": [dest_owner, dest_folder or ""]}
             ok = all(v for v in tests.values() if v is not None)
             failed = ", ".join(k for k, v in tests.items() if v is False)
             ev = {"restored_at": datetime.datetime.now().isoformat(timespec="seconds"), "set_id": set_id, "item_id": item_id,
-                  "restored": {"id": new.id, "url": new_url, "owner": owner, "access": access, "groups": shared, "groups_missing": missing},
+                  "restored": {"id": new.id, "url": new_url, "owner": dest_owner, "folder": dest_folder, "original_owner": owner, "access": access, "groups": shared, "groups_missing": missing},
                   "lifeboat": {"id": lb_id, "url": portals.item_url("lifeboat", lb_id)}, "copied_with_it": made,
                   "tests": tests, "detail": detail}
             import lifeboat_check
