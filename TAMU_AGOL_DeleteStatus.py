@@ -18,7 +18,7 @@ import os
 from os import getenv
 from dotenv import load_dotenv
 
-from agol_db import apply_owner_links, connect, current_groups as db_current_groups, exists, protected_accounts, q, read, reports_dir, write
+from agol_db import apply_owner_links, connect, searched_as_org, current_groups as db_current_groups, exists, protected_accounts, q, read, reports_dir, write
 from TAMU_AGOL_UserQuotas import collect_table_names
 from TAMU_AGOL_Runs import Run
 
@@ -175,16 +175,17 @@ def Calculate_Delete_Status(delete_status_df, entraid_status_df, empty_users, dr
     lookup = {}
     for r in entraid_status_df.itertuples():
         groups = {g.strip().lower() for g in str(r.Groups or "").split(',') if g.strip()} if not pd.isna(r.Groups) else set()
-        lookup[str(r.Username).strip().lower()] = (r.EntraID_Status, groups)
+        tried = "" if pd.isna(getattr(r, "EmailsTried", None)) else str(getattr(r, "EmailsTried", "") or "")
+        lookup[str(r.Username).strip().lower()] = (r.EntraID_Status, groups, tried)
     empty_users = {str(u).strip().lower() for u in empty_users}
 
     # Who each account belongs to, and which people are current through any of their accounts.
     person = person_map(delete_status_df['Username'])
-    current_people = {person[u] for u, (status, groups) in lookup.items()
+    current_people = {person[u] for u, (status, groups, _) in lookup.items()
                       if u in person and status == 1 and groups & whitelisted_group_ids}
 
     protected = protected_accounts()   # never put up for deletion (the maintainer's list)
-    changes = []
+    changes, not_identified = [], []
     unflagged_before = max(1, int((delete_status_df['DeleteStatus'] == 0).sum()))
 
     def set_status(index, row, new_status, reason, flag_date="keep", delete_date="keep"):
@@ -210,6 +211,13 @@ def Calculate_Delete_Status(delete_status_df, entraid_status_df, empty_users, dr
             set_status(row.Index, row, 0, "current affiliation (another account of the same person)", None, None)
 
         elif entra is None:
+            continue
+
+        # Not identified: not found, but only an address outside the organization could be searched (an ArcGIS login
+        # with a gmail address, say) and no NetID or hand link ties the account to a person. Not finding it says
+        # nothing about the person, so the account is neither flagged nor moved on (7 December 2026).
+        elif entra[0] == 0 and not searched_as_org(entra[2]) and username not in person:
+            not_identified.append(row.Username)
             continue
 
         elif entra[0] == 1 and entra[1] & whitelisted_group_ids:
@@ -251,6 +259,9 @@ def Calculate_Delete_Status(delete_status_df, entraid_status_df, empty_users, dr
     if held:
         changes[:] = [c for c in changes if not (c["Username"] in held and c["Reason"] == "flagged 30+ days")]
         print(f"Held at 1 until the person's latest flag is 30 days old: {len(held)} accounts")
+
+    if not_identified:
+        print(f"Not identified (only an outside address searched, tied to nobody), left as they were: {len(not_identified)} accounts")
 
     counts = delete_status_df['DeleteStatus'].value_counts().to_dict()
     moved = pd.DataFrame(changes, columns=["Username", "From", "To", "Reason"])

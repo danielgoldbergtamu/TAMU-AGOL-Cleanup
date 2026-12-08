@@ -52,6 +52,26 @@ def account_owner_links():
     return links
 
 
+NOT_IDENTIFIED = "not identified"
+
+
+def searched_as_org(emails_tried, domain=None):
+    """True when the Entra lookup searched at least one address at the organization's domain (or a subdomain, such as
+    the old "email." student addresses) for this account. An ArcGIS login whose only address is outside the
+    organization (a gmail address, say) can only be searched by that address; finding nothing then says nothing about
+    the person, so the account is "not identified", never "not in Entra" (the maintainer, 7 December 2026: an
+    account of a current person was flagged as not in Entra because its login used a gmail address). No domain
+    configured, or nothing recorded as tried: False, the side that flags and deletes nothing."""
+    domain = (domain or os.getenv("ORG_EMAIL_DOMAIN") or "").strip().lower()
+    if not domain:
+        return False
+    for a in str(emails_tried or "").split(","):
+        d = a.strip().lower().rpartition("@")[2]
+        if "@" in a and (d == domain or d.endswith("." + domain)):
+            return True
+    return False
+
+
 CURRENT_GROUPS_FILE = "current_affiliation_groups.csv"
 # Groups that count as current by their name, at every campus and agency (the maintainer, 7 December 2026, deciding
 # kubernetes-config#249: "employee:*:active, member:instructor:current/future and student:enrolled are all groups

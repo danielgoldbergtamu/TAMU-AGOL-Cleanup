@@ -119,8 +119,12 @@ class Facts:
         return self.account(user).get("classification") == "current"
 
     def hold(self, user):
-        """Why the owner is held (affiliate or member only in Entra), or None."""
-        return None if self.current(user) else self.held.get(norm(user))
+        """Why the owner is held (affiliate or member only in Entra; not identified), or None."""
+        if self.current(user):
+            return None
+        if self.account(user).get("classification") == db.NOT_IDENTIFIED:
+            return "not identified: only an address outside TAMU could be searched in Entra (tie the account to its owner)"
+        return self.held.get(norm(user))
 
 
 def as_date(v):

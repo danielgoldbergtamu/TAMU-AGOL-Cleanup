@@ -174,7 +174,10 @@ def main():
         q = lambda sql: con.execute(sql).fetchall()
         members_table, items_table = db.newest(con, "OrganizationMembers_"), db.newest(con, "OrganizationItems_")
         whitelist = {i for _, i in db.current_groups(con)}   # the reviewed list (private config), else the table
-        entra = {r[0].strip().lower(): r for r in q("SELECT Username, EntraID_Status, Groups, UserDepartment FROM AGOL_EntraID_Status")}
+        entra = {r[0].strip().lower(): r for r in q("SELECT Username, EntraID_Status, Groups, UserDepartment, EmailsTried FROM AGOL_EntraID_Status")}
+        # accounts tied to a person: by a NetID the lookup once matched, or by the maintainer's hand (account_owners.csv)
+        tied = {u.strip().lower() for (u,) in q("SELECT Username FROM HIST_AccountNetIDs")} if db.exists(con, "HIST_AccountNetIDs") else set()
+        tied |= {link["account"] for link in db.account_owner_links()}
         mqs = {r[0].strip().lower(): r for r in q("SELECT Username, enrolledPrimaryMajor1CollegeName, tamuEduPersonPrimaryMajor, tamuEduPersonDepartmentName FROM AGOL_MQS_Status")}
         have = {c_ for c_, _ in db.columns(con, "AGOL_MQS_Status")}
         wanted = sorted({c_ for cs in DIRECTORY_FIELDS.values() for c_ in cs} & have)
@@ -223,6 +226,9 @@ def main():
         if not e:
             return "not looked up"
         if str(e[1]).strip() not in ("1", "True"):
+            # searched only by an address outside the organization, and tied to nobody: unknown, not absent
+            if not db.searched_as_org(e[4]) and u not in tied:
+                return db.NOT_IDENTIFIED
             return "not in Entra"
         groups = {x.strip().lower() for x in (e[2] or "").split(",") if x.strip()}
         return "current" if groups & whitelist else "no current affiliation"

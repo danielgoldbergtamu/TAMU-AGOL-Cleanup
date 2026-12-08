@@ -591,7 +591,8 @@ const slug = s => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-");
 const DEFS = {
   "current": "Owner status: found in Entra and in a current-affiliation group (enrolled student, employee, faculty, instructor or student worker).",
   "no current affiliation": "Owner status: found in Entra but in no current-affiliation group; typically a former student or alumnus whose NetID still exists.",
-  "not in Entra": "Owner status: no Entra account found. The person has left, or the AGOL account is not tied to a NetID (an ArcGIS login with an outside email).",
+  "not in Entra": "Owner status: the account was searched in Entra by a TAMU address or NetID and no Entra account was found. The person has left.",
+  "not identified": "Owner status: unknown. The account signs in with an ArcGIS login whose only address is outside TAMU (a gmail address, say), so Entra could not be searched for the person, and no NetID or hand link ties it to anyone. Never flagged or removed on this; tie it to its owner.",
   "not looked up": "Owner status: the account joined after the newest Entra lookup, so it has no Entra status yet. It gets one at the next lookup (every Monday, or on request).",
   "unknown": "Owner status: the owner is not in this run's member report.",
   "kept": "Projected status 0: current, or has an override. Nothing happens to the account.",
@@ -613,7 +614,7 @@ const clsPill = (cls, id, joined) => {
 function keyBox() {
   const row = k => `<dt>${pill(k)}</dt><dd>${esc(DEFS[k].replace(/^(Owner status|Projected status( \d)?): /, ""))}</dd>`;
   return `<details class="keybox"><summary>Key: what the labels mean</summary><div class="keycols">
-    <div><h4>Owner status (Entra, this run${D.entra_lookup ? `: lookup of ${esc(D.entra_lookup)}` : ""})</h4><dl>${["current", "no current affiliation", "not in Entra", "not looked up"].map(row).join("")}</dl></div>
+    <div><h4>Owner status (Entra, this run${D.entra_lookup ? `: lookup of ${esc(D.entra_lookup)}` : ""})</h4><dl>${["current", "no current affiliation", "not in Entra", "not identified", "not looked up"].map(row).join("")}</dl></div>
     <div><h4>Projected delete status (this run's dry run)</h4><dl>${["kept", "flagged", "listed for removal", "not assessed"].map(row).join("")}</dl></div></div></details>`;
 }
 const NOT_UNITS = new Set(["Unit unknown", "Unmapped departments", "No unit recorded"]);
@@ -1514,7 +1515,7 @@ async function overview() {
   $("#tiles").innerHTML = tiles.map(([l, v, nn, c]) => `<div class="tile ${c}"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("");
   hbars("#trend", O.trend.map(r => ({ label: r.as_of, a: r.current_feature_gb, b: r.departed_feature_gb,
     tipHtml: `<b>${r.as_of}</b><br>Current ${gb(r.current_feature_gb)}<br>Departed ${gb(r.departed_feature_gb)}<br>${n(r.accounts)} accounts` })), gb, { limit: L.feature_gb, labelW: 100 });
-  const order = ["current", "no current affiliation", "not in Entra", "not looked up"];
+  const order = ["current", "no current affiliation", "not in Entra", "not identified", "not looked up"];
   table("#classes", [{ h: "Classification", f: r => pill(r.classification) }, { h: "Accounts", k: "accounts", n: 1, f: r => n(r.accounts) },
     { h: "Owners", n: 1, f: r => n(r.owners) }, { h: "Feature", n: 1, f: r => gb(r.feature_gb) }], O.classes.sort((a, b) => order.indexOf(a.classification) - order.indexOf(b.classification)));
 }
@@ -2076,7 +2077,7 @@ async function contactsSetup() {
 }
 function accounts() {
   contactsSetup();
-  const buckets = ["within 90 days", "90 days - 1 year", "1-2 years", "over 2 years", "never logged in"], cls = ["current", "no current affiliation", "not in Entra", "not looked up"];
+  const buckets = ["within 90 days", "90 days - 1 year", "1-2 years", "over 2 years", "never logged in"], cls = ["current", "no current affiliation", "not in Entra", "not identified", "not looked up"];
   table("#logins", [{ h: "Last sign-in", k: "b" }, ...cls.map(c => ({ h: SHOWN[c] || c, n: 1, f: r => n(r[c] || 0) }))],
     buckets.map(b => { const o = { b }; D.logins.filter(v => v.bucket === b).forEach(v => o[v.classification] = v.accounts); return o; }));
   table("#roles", [{ h: "Role or login type", k: "k", w: 1 }, { h: "Accounts", n: 1, f: r => n(r.accounts) }],

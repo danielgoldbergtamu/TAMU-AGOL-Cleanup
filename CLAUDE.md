@@ -57,6 +57,13 @@ These come from the project's experience and are not optional:
    - **nobody current depends on it**: no item of a current owner uses its items, and none of its items is shared to
      a group with a current member.
 
+   **"Not identified" is not "not in Entra"** (Dan, 7 December 2026: "I cannot have errors in the not in entra field").
+   An ArcGIS login whose only address is outside TAMU (a gmail address, say) can only be searched by that address,
+   so finding nothing says nothing about the person. Unless a NetID match (`HIST_AccountNetIDs`) or a hand link
+   (`account_owners.csv`) ties it to a person, the site classes it **not identified**
+   (`agol_db.searched_as_org`), the delete status neither flags it nor moves it on, and `delete_live` holds its owner.
+   Tie it to its owner to resolve it.
+
    Every other account goes private first and waits the week. The dry run, protected list, ledger record and the
    approval in chat for each run (rules 4 and 5) apply to this path too.
 3. **Empty accounts are the exception.** An account with no items and no groups has nothing to
