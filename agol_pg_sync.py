@@ -24,6 +24,9 @@ import time
 
 import agol_pg
 
+# part of every recorded fingerprint: a new format makes the next sync copy every table once (v2: lower case names in
+# Postgres, 8 December 2026)
+FORMAT = "v2"
 # DuckDB types Postgres has no column type for, and what they become
 _SIMPLE = {"HUGEINT": "DECIMAL(38,0)", "UHUGEINT": "DECIMAL(38,0)", "UBIGINT": "DECIMAL(20,0)", "UINTEGER": "BIGINT",
            "USMALLINT": "INTEGER", "UTINYINT": "SMALLINT", "TINYINT": "SMALLINT", "TIMESTAMP_NS": "TIMESTAMP",
@@ -52,16 +55,22 @@ def cast_for_postgres(column, duck_type):
     UNION, lists of them) become JSON text; ENUM becomes text; unsigned and 128-bit integers become numbers wide
     enough; nanosecond timestamps lose what Postgres cannot hold."""
     t = duck_type.upper()
-    col = q(column)
+    col, out = q(column), q(pg_name(column))   # named in lower case in Postgres (pg_name)
     if t.startswith(("STRUCT", "MAP", "UNION")) or re.search(r"\b(STRUCT|MAP|UNION)\(", t) or t == "JSON":
-        return f"CAST(to_json({col}) AS VARCHAR) AS {col}"
+        return f"CAST(to_json({col}) AS VARCHAR) AS {out}"
     if t.startswith("ENUM"):
-        return f"CAST({col} AS VARCHAR) AS {col}"
+        return f"CAST({col} AS VARCHAR) AS {out}"
     if t in _SIMPLE:
-        return f"CAST({col} AS {_SIMPLE[t]}) AS {col}"
+        return f"CAST({col} AS {_SIMPLE[t]}) AS {out}"
     if t.endswith("[]") and t[:-2] in _SIMPLE:
-        return f"CAST({col} AS {_SIMPLE[t[:-2]]}[]) AS {col}"
-    return col
+        return f"CAST({col} AS {_SIMPLE[t[:-2]]}[]) AS {out}"
+    return col if column == pg_name(column) else f"{col} AS {out}"
+
+
+def pg_name(name):
+    """A table's or column's name in Postgres: lower case, Postgres's own convention, so plain Postgres SQL needs no
+    quotes for most names (8 December 2026, phase 4). DuckDB ignores case in names, so no two can differ only by it."""
+    return str(name).lower()
 
 
 def tables(con, catalog):
@@ -80,10 +89,11 @@ def fingerprint(con, catalog, name):
     # the alias is the whole row; a name no table has as a column (a column "t" would be hashed instead of the row)
     rows, total = con.execute(f"SELECT COUNT(*), COALESCE(SUM(hash(_whole_row_)::HUGEINT), 0) FROM {q(catalog)}.main.{q(name)} AS _whole_row_").fetchone()
     cols = "; ".join(f"{c} {t}" for c, t in columns(con, catalog, name))
-    return rows, f"{rows}:{total}", cols
+    return rows, f"{FORMAT}:{rows}:{total}", cols
 
 
 def temp_name(name):
+    name = pg_name(name)
     n = f"{name}__sync"
     return n if len(n) <= 63 else f"{name[:44]}__sync_{hashlib.sha1(name.encode()).hexdigest()[:10]}"
 
@@ -177,7 +187,9 @@ def sync(con, source="job", schema="public", only=None, force=False, target="pg"
                 if there != rows:
                     raise RuntimeError(f"{rows} rows here, {there} copied")
                 # swapped in with its fingerprint, in one transaction
-                run(f"DROP TABLE IF EXISTS {s}.{q(name)};\nALTER TABLE {s}.{q(tmp)} RENAME TO {q(name)};\n"
+                # (the copy under its DuckDB name, from before the lower case names, goes too)
+                run(f"DROP TABLE IF EXISTS {s}.{q(name)};\nDROP TABLE IF EXISTS {s}.{q(pg_name(name))};\n"
+                    f"ALTER TABLE {s}.{q(tmp)} RENAME TO {q(pg_name(name))};\n"
                     f"DELETE FROM {s}._pg_sync WHERE source = {lit(source)} AND table_name = {lit(name)};\n"
                     f"INSERT INTO {s}._pg_sync VALUES ({lit(source)}, {lit(name)}, {lit(int(rows))}, {lit(fp)}, {lit(cols)}, now())")
                 if is_pg:
@@ -191,7 +203,7 @@ def sync(con, source="job", schema="public", only=None, force=False, target="pg"
         if gone:
             for name in sorted(gone):   # gone from DuckDB, or excluded: gone from Postgres
                 try:
-                    run(f"DROP TABLE IF EXISTS {s}.{q(name)};\n"
+                    run(f"DROP TABLE IF EXISTS {s}.{q(name)};\nDROP TABLE IF EXISTS {s}.{q(pg_name(name))};\n"
                         f"DELETE FROM {s}._pg_sync WHERE source = {lit(source)} AND table_name = {lit(name)}")
                     out["dropped"].append(name)
                     log(name, 0, 0, "dropped")

@@ -71,8 +71,26 @@ def to_postgres(after):
         r = agol_pg_sync.sync(con, quiet=True)
         print(f"  postgres, after {after}: {len(r['copied'])} table(s) copied, {r['same']} unchanged, {r['seconds']} s"
               + (f"; FAILED: {'; '.join(r['failed'])}" if r["failed"] else ""), flush=True)
+        if r["copied"] or r["dropped"]:   # the site's own tables, worked out again from what changed (phase 4)
+            current = db.current_groups(con)
+            con.close()
+            con = None
+            site_tables(current)
     finally:
-        con.close()
+        if con is not None:
+            con.close()
+
+
+def site_tables(current_groups):
+    """The tables the site works out from the job's (tools/pg_site_tables.py, #289 phase 4), built again in Postgres.
+    Never stops the run."""
+    try:
+        sys.path.insert(0, os.path.join(SCRIPT_DIR, "tools"))
+        import pg_site_tables
+        with agol_pg.connect("agol site tables") as c:
+            pg_site_tables.build(c, current_groups)
+    except Exception as e:
+        print(f"  postgres site tables: not built ({str(e)[:300]})", flush=True)
 
 
 def step(name, args, run, show=False):

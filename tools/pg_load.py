@@ -21,6 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import agol_db as db  # noqa: E402
 import agol_pg_sync  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 
 def main(argv=None):
@@ -46,6 +47,17 @@ def main(argv=None):
     print(f"loaded {len(r['copied'])} of {n} tables in {r['seconds'] / 60:.1f} min"
           + (f"; dropped (gone from the job database): {', '.join(r['dropped'])}" if r["dropped"] else "")
           + (f"; FAILED: {'; '.join(r['failed'])}" if r["failed"] else ""), flush=True)
+    import agol_pg
+    import pg_site_tables
+    con.execute("DETACH src")   # one process may not hold the same file twice
+    try:   # the site's own tables, worked out from what was loaded (phase 4)
+        with db.connect(read_only=True) as jc:
+            current = db.current_groups(jc)
+    except Exception as e:
+        print(f"  (the reviewed current groups could not be read: {str(e)[:160]})")
+        current = []
+    with agol_pg.connect("agol site tables") as c:
+        pg_site_tables.build(c, current)
     return 1 if r["failed"] else 0
 
 

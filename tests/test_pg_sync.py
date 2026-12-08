@@ -9,6 +9,7 @@ image build's test job): the same against a real Postgres, the swap is seen whol
 
 Run: python tests/test_pg_sync.py
 """
+import datetime
 import os
 import sys
 import tempfile
@@ -97,6 +98,13 @@ def with_postgres():
         return admin.execute(f'SELECT COUNT(*) FROM {schema}."{n.replace(chr(34), chr(34) * 2)}"').fetchone()[0]
     scenario(con, "pg", "synctest", rows_of)
     assert rows_of("a") == 1002
+    con.execute('CREATE TABLE "Mixed_Case" ("Item ID" VARCHAR, "Title" VARCHAR, n HUGEINT)')
+    con.execute("INSERT INTO \"Mixed_Case\" VALUES ('x', 'y', 1)")
+    assert ps.sync(con, schema="synctest", quiet=True)["copied"] == ["Mixed_Case"]
+    assert admin.execute('SELECT "item id", title, n FROM synctest.mixed_case').fetchone() == ("x", "y", 1)
+    con.execute("DROP TABLE \"Mixed_Case\"")
+    assert ps.sync(con, schema="synctest", quiet=True)["dropped"] == ["Mixed_Case"]
+    assert not admin.execute("SELECT 1 FROM pg_tables WHERE schemaname = 'synctest' AND tablename = 'mixed_case'").fetchone()
     # another writer's schema (the sweep's) is apart: its sync neither sees nor drops the first one's tables
     other = duckdb.connect(os.path.join(tempfile.mkdtemp(), "sweep.duckdb"))
     other.execute("CREATE TABLE c AS SELECT 1 AS k")
@@ -108,6 +116,7 @@ def with_postgres():
     log = dict(admin.execute("SELECT outcome, COUNT(*) FROM synctest._pg_sync_log GROUP BY 1").fetchall())
     assert log.get("copied", 0) >= 8 and log.get("dropped") == 2 and not any(k.startswith("failed") for k in log), log
     compare_sweep_and_handover(admin)
+    site_tables(admin)
     # Postgres not answering: the writer is told nothing and carries on
     os.environ["PGPORT"] = "1"
     r = ps.sync(con, schema="synctest", quiet=True)
@@ -123,20 +132,85 @@ def compare_sweep_and_handover(admin):
     for s in ("cmp_sweep", "cmp_job"):
         admin.execute(f"DROP SCHEMA IF EXISTS {s} CASCADE")
         admin.execute(f"CREATE SCHEMA {s}")
-    admin.execute('CREATE TABLE cmp_sweep."SWEEP_HandedOver" (run_id text, handed_at timestamp, file text)')
-    admin.execute("""INSERT INTO cmp_sweep."SWEEP_HandedOver" VALUES ('r1', now(), 'f'), ('r2', now(), 'f'), ('r3', now(), 'f')""")
-    admin.execute('CREATE TABLE cmp_sweep."LIFEBOAT_Check" (run_id text, item_id text, result text, extra text)')
-    admin.execute("""INSERT INTO cmp_sweep."LIFEBOAT_Check" VALUES ('r1','a','ok','x'), ('r1','b','missing','x'),
+    admin.execute('CREATE TABLE cmp_sweep.sweep_handedover (run_id text, handed_at timestamp, file text)')
+    admin.execute("""INSERT INTO cmp_sweep.sweep_handedover VALUES ('r1', now(), 'f'), ('r2', now(), 'f'), ('r3', now(), 'f')""")
+    admin.execute('CREATE TABLE cmp_sweep.lifeboat_check (run_id text, item_id text, result text, extra text)')
+    admin.execute("""INSERT INTO cmp_sweep.lifeboat_check VALUES ('r1','a','ok','x'), ('r1','b','missing','x'),
                      ('r2','c','ok','x'), ('r3','d','ok','x'), ('r9','e','ok','x')""")
     # the job database: r1 the same (it lacks the sweep's newer column "extra", which is left out), r2 differs, r3 not taken in
-    admin.execute('CREATE TABLE cmp_job."LIFEBOAT_Check" (run_id text, item_id text, result text, workstation text)')
-    admin.execute("""INSERT INTO cmp_job."LIFEBOAT_Check" VALUES ('r1','b','missing','w'), ('r1','a','ok','w'), ('r2','c','failed','w')""")
+    admin.execute('CREATE TABLE cmp_job.lifeboat_check (run_id text, item_id text, result text, workstation text)')
+    admin.execute("""INSERT INTO cmp_job.lifeboat_check VALUES ('r1','b','missing','w'), ('r1','a','ok','w'), ('r2','c','failed','w')""")
     out = pcs.compare(admin, sweep="cmp_sweep", job="cmp_job")
     assert len(out) == 1, out
     t, agree, not_yet, differ, which = out[0]
-    assert (t, agree, not_yet, differ) == ("LIFEBOAT_Check", 1, 1, 1) and which[0].startswith("r2 "), out
+    assert (t, agree, not_yet, differ) == ("lifeboat_check", 1, 1, 1) and which[0].startswith("r2 "), out
     assert admin.execute("SELECT runs_differ FROM cmp_job._pg_compare").fetchone()[0] == 1
     assert "1 differ" in pcs.report(out)
+
+
+def site_tables(admin):
+    """tools/pg_site_tables.py: the site's own tables, worked out in Postgres from small job tables."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import pg_site_tables as st
+    for s in ("sj", "st", "st_build"):
+        admin.execute(f"DROP SCHEMA IF EXISTS {s} CASCADE")
+    admin.execute("CREATE SCHEMA sj")
+    for sql in [
+        "CREATE TABLE sj.lifeboat_check (item_id text, run_id text, checked_at timestamp, passed boolean, found boolean, item_owner text, "
+        "backup_year integer, owner_substituted boolean, lifeboat_owner text, evidence text, agol_url text, lifeboat_url text, evidence_sha256 text)",
+        "INSERT INTO sj.lifeboat_check VALUES ('i1','r1','2026-12-01',false,true,'Ann','2014',false,NULL,'e-old','u','l','h'), "
+        "('i1','r2','2026-12-05',true,true,'Ann',2014,false,NULL,'e-new','u','l','h'), ('i2','r2','2026-12-05',false,false,'bob',2014,false,NULL,NULL,'u','l','h'), "
+        "('i3','r2','2026-12-05',true,true,'gone',2015,true,'other',NULL,'u','l','h')",
+        "CREATE TABLE sj.lifeboat_restoredyears (year integer, restored_on text, said_by text, exported_at timestamp)",
+        "INSERT INTO sj.lifeboat_restoredyears VALUES (2014, 'x', 'y', now())",
+        'CREATE TABLE sj.hist_organizationitems ("item id" text, title text, "item type" text, owner text, last_seen date, '
+        '"feature storage size" double precision, "file storage size" double precision)',
+        "INSERT INTO sj.hist_organizationitems VALUES ('i1','old title','Map','ann','2026-12-01',1024,0), ('i1','new title','Map','ann','2026-12-04',2048,0), "
+        "('i9','kept','Map','ann','2026-12-07',0,0), ('i3','three','Map','gone','2026-12-04',0,0)",
+        "CREATE TABLE sj.hist_organizationmembers (username text, last_seen date)",
+        "INSERT INTO sj.hist_organizationmembers VALUES ('Ann','2026-12-07'), ('Gone','2026-12-04')",
+        "CREATE TABLE sj.delete_set (set_id text, reason_code text, reason_text text)",
+        "INSERT INTO sj.delete_set VALUES ('s1','status2','left the university')",
+        "CREATE TABLE sj.delete_action (set_id text, target_id text, phase text, result text, acted_at timestamp)",
+        "INSERT INTO sj.delete_action VALUES ('s1','i1','live','done','2026-12-05 10:00')",
+        "CREATE TABLE sj.agol_entraid_status (username text, groups text, updated_date timestamp)",
+        "INSERT INTO sj.agol_entraid_status VALUES ('Ann','G1, g2',  '2026-12-07'), ('bob','', '2026-12-07')",
+        "CREATE TABLE sj.hist_entraid_status (username text, groups text, first_seen date, last_seen date)",
+        "INSERT INTO sj.hist_entraid_status VALUES ('ann','g1,g3','2026-11-01','2026-11-30')",
+        "CREATE TABLE sj.hist_entragroupnames (groupid text, name text, firstseen date, lastseen date)",
+        "INSERT INTO sj.hist_entragroupnames VALUES ('G1','Old name','2026-01-01','2026-06-01'), ('G1','Group one','2026-06-02','2026-12-07')",
+        "CREATE TABLE sj.dash_account (key text, classification text)",
+        "INSERT INTO sj.dash_account VALUES ('ann','current')",
+        "CREATE TABLE sj.snap_memberstatus (username text, as_of date, run_id text, classification text, unit text, projected_status integer, "
+        "feature_gb double precision, items integer, dir_found text, dir_classification text, dir_affiliation text, dir_major text, "
+        "dir_college text, dir_department text, dir_degree_awarded text, entra_status text, entra_department text)",
+        "INSERT INTO sj.snap_memberstatus VALUES "
+        "('ann','2026-12-01','20261201-0630','student','A',1,1,1,'found','U2','student','GEOG','GEO','Geog',NULL,'ok','d'), "
+        "('ann','2026-12-02','20261202-0630','departed','A',2,1,1,'found','','alumni','GEOG','GEO','Geog','BS','gone','d')",
+    ]:
+        admin.execute(sql)
+    counts = st.build(admin, [("Group one (current)", "g1")], job="sj", site="st", quiet=True)
+    assert counts == {"lifeboat_latest": 3, "lifeboat_evidence": 1, "removed_record": 3, "entra_membership": 3,
+                      "entra_group": 3, "status_changes": 1, "student_changes": 1}, counts
+    assert admin.execute("SELECT state FROM st.lifeboat_latest WHERE item_id = 'i1'").fetchone()[0] == "confirmed"
+    assert admin.execute("SELECT evidence FROM st.lifeboat_evidence").fetchone()[0] == "e-new"   # newest, restored year only
+    r = {x[0]: x[1:] for x in admin.execute(
+        "SELECT id, title, reason_code, removed_by, lifeboat_state, feature_gb, lifeboat_release_on FROM st.removed_record").fetchall()}
+    assert r["i1"][:4] == ("new title", "status2", datetime.date(2026, 12, 5), "confirmed") and r["i1"][4] == 2.0, r
+    assert r["i1"][5] == datetime.date(2026, 12, 5) + datetime.timedelta(days=180)
+    assert r["i3"][1] == "removed outside the cleanup" and r["i3"][2] == datetime.date(2026, 12, 7), r
+    assert r["gone"][3] == "1 items in the Lifeboat", r
+    m = {(k, g): (h, str(f), str(l_)) for k, g, h, f, l_ in admin.execute(
+        "SELECT key, group_id, held_now, first_seen, last_seen FROM st.entra_membership").fetchall()}
+    assert m == {("ann", "g1"): (True, "2026-11-01", "2026-12-07"), ("ann", "g2"): (True, "2026-12-07", "2026-12-07"),
+                 ("ann", "g3"): (False, "2026-11-01", "2026-11-30")}, m
+    g = {x[0]: x[1:] for x in admin.execute("SELECT group_id, name, current_group, members_now, current_now, lost FROM st.entra_group").fetchall()}
+    assert g["g1"] == ("Group one", True, 1, 1, 0) and g["g3"] == (None, False, 0, 0, 1), g
+    assert admin.execute("SELECT prev_classification, classification FROM st.status_changes").fetchone() == ("student", "departed")
+    assert admin.execute("SELECT prev_dir_classification, entra_status FROM st.student_changes").fetchone() == ("U2", "gone")
+    assert not admin.execute("SELECT 1 FROM information_schema.schemata WHERE schema_name = 'st_build'").fetchone()
+    st.build(admin, [], job="sj", site="st", quiet=True)   # again: replaced whole
+    assert admin.execute("SELECT COUNT(*) FROM st.entra_group WHERE current_group").fetchone()[0] == 0
 
 
 def main():

@@ -7,7 +7,7 @@ phase 3 the sweep also copies its own tables into Postgres schema "sweep" (agol_
 copied into "public". Before the inbox goes, the two must agree, run by run, for a week.
 
 For each table with a run_id that both have (LIFEBOAT_Check, LIFEBOAT_Runs, LIFEBOAT_AccountCheck,
-LIFEBOAT_GroupCheck) and each run the sweep has handed over (sweep."SWEEP_HandedOver"): the rows of that run on each
+LIFEBOAT_GroupCheck) and each run the sweep has handed over (sweep.sweep_handedover): the rows of that run on each
 side, counted and digested over the columns both sides have (md5 of every row's text, in order). A run agrees when both
 match; is "not taken in yet" when the job database has none of its rows (handed over after the last daily run took the
 inbox in); and differs otherwise. Each check is recorded in public._pg_compare, with the runs that differ by name.
@@ -24,7 +24,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import agol_pg  # noqa: E402
 
-TABLES = ("LIFEBOAT_Check", "LIFEBOAT_Runs", "LIFEBOAT_AccountCheck", "LIFEBOAT_GroupCheck")
+# their names in Postgres: lower case (agol_pg_sync.pg_name)
+TABLES = ("lifeboat_check", "lifeboat_runs", "lifeboat_accountcheck", "lifeboat_groupcheck")
 RECORD = ("CREATE TABLE IF NOT EXISTS public._pg_compare (checked_at timestamptz NOT NULL DEFAULT now(), table_name text, "
           "runs_agree integer, runs_not_taken_in integer, runs_differ integer, differing text, code_version text)")
 
@@ -50,10 +51,10 @@ def compare(c, record=True, sweep="sweep", job="public"):
     """[(table, agree, not_taken_in, differ, [differing runs])] and, with record, each one saved to <job>._pg_compare.
     sweep, job: the two schemas (other names in the tests)."""
     out = []
-    if "SWEEP_HandedOver" not in [r[0] for r in c.execute(
+    if "sweep_handedover" not in [r[0] for r in c.execute(
             "SELECT table_name FROM information_schema.tables WHERE table_schema = %s", (sweep,)).fetchall()]:
         return out
-    runs = [r[0] for r in c.execute(f'SELECT DISTINCT run_id FROM {q(sweep)}."SWEEP_HandedOver"').fetchall()]
+    runs = [r[0] for r in c.execute(f"SELECT DISTINCT run_id FROM {q(sweep)}.sweep_handedover").fetchall()]
     for t in TABLES:
         mine, theirs = columns(c, sweep, t), columns(c, job, t)
         if "run_id" not in mine or "run_id" not in theirs:
