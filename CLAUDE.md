@@ -68,6 +68,11 @@ These come from the project's experience and are not optional:
    `delete_live` holds its owner.
    Tie it to its owner to resolve it.
 
+   **The dependency map** (`tools/dependency_map.py`): a daily step, or started by hand at any time with
+   kubernetes-config `18-dependency-map.ps1 [-Minutes N]` (`pipeline_daily.py --dependencies-only`); its progress is
+   live on the site under Dependency map > Progress (`dependency-map-live.json`, `AGOL_ItemDepsRuns`). A long hand
+   run must end before 06:30, when the daily run needs the database.
+
    **`live --no-layer-checks`** (Dan, 8 December 2026): the Lifeboat recheck before the delete skips feature
    services' layer structure, counts and first features, for ancient accounts whose layers cannot have changed since
    the sweep checked them in full. Every other test still runs ("unchanged" among them); the check is recorded under

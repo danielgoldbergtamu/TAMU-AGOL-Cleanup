@@ -173,6 +173,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="navrow"><span class="navlabel">Removal process</span><a href="#process">How removal works</a><a href="#tested">Cases tested</a></div>
   <div class="navrow"><span class="navlabel">Removal</span><a href="#removals">Proposed removals</a><a href="#review">Review</a><a href="#batch">Delete batch</a><a href="#removed">Removals done</a></div>
   <div class="navrow"><span class="navlabel">AGOL Backups</span><a href="#backup">Backup check</a><a href="#sweep">Item sweeps</a></div>
+  <div class="navrow"><span class="navlabel">Dependency map</span><a href="#deps">Progress</a></div>
 </nav>
 
 <section class="panel stack" id="unitview" hidden aria-live="polite">
@@ -304,6 +305,20 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="card" id="sw-detail" hidden><h3 id="sw-h"></h3><p class="note" id="sw-about"></p>
     <div class="selbar"><button type="button" id="sw-csv">Download items (CSV)</button><button type="button" id="sw-ocsv">Download owners (CSV)</button></div>
     <h4>Owners</h4><div class="tw" id="sw-owners"></div><h4>Items</h4><div class="tw tall" id="sw-items"></div></div>
+</section>
+
+<section class="panel stack" id="deps">
+  <div class="card"><h2>Dependency map</h2>
+  <p class="lede">What every map, app and service in ArcGIS Online depends on, org-wide: the item ids and service addresses
+    each map and app names, and the links ArcGIS Online registers for each service (views, service definitions, forms).
+    The delete check "nobody current depends on it" reads it. Built a little each day (new and changed items only),
+    or whenever it is started by hand (18-dependency-map.ps1).</p>
+  <div id="dp-live"></div><div class="tiles" id="dp-tiles"></div><div class="sw-bar" id="dp-bar"><span></span></div></div>
+  <div class="card"><h3>By item type</h3><p class="note">Maps and apps are read first: they are what can depend on a layer.</p>
+    <div class="tw" id="dp-types"></div></div>
+  <div class="card"><h3>Links found, by kind</h3><div class="tw" id="dp-via"></div></div>
+  <div class="card"><h3>Runs</h3><div class="tw" id="dp-runs"></div></div>
+  <div class="card"><h3>Items that could not be read</h3><p class="note">Read again at the next run.</p><div class="tw tall" id="dp-errors"></div></div>
 </section>
 
 <section class="panel stack" id="tested">
@@ -1341,6 +1356,37 @@ async function sweepLive() {
     : `<p>Right now: ${what} <span class="muted small">(${when(L.at)}, ${n(Math.round(L.age_minutes || 0))} min ago)</span></p>`) + slow;
 }
 
+// The dependency map's progress (Dan, 8 December 2026): live from its run, and as of the newest publish
+async function depsView() {
+  const res = await fetch("/api/deps-live", { credentials: "same-origin" }).catch(() => null);
+  const L = res && res.ok ? await res.json().catch(() => null) : null;
+  const when = s_ => esc(String(s_ || "").replace("T", " ").slice(0, 16));
+  $("#dp-live").innerHTML = !L || !L.state ? '<p class="note">No run has reported yet.</p>'
+    : L.quiet ? `<p class="sw-stalled"><b>QUIET.</b> The running map has not reported for ${n(Math.round(L.age_minutes))} minutes (last: ${n(L.read || 0)} of ${n(L.todo || 0)} read, ${when(L.at)}).</p>`
+    : `<p>${L.state === "running" ? "<b>Running now</b>" : "Last run: " + esc(L.state)}: ${n(L.read || 0)} of ${n(L.todo || 0)} new or changed items read,
+       ${n(L.errors || 0)} errors, ${n(L.links || 0)} links; ${n(L.at_once || 0)} at once, up to ${n(L.max_minutes || 0)} min
+       <span class="muted small">(started ${when(L.started)}, last word ${when(L.at)})</span></p>`;
+  const X = await apiData("dependencies");
+  if (!X) { $("#dp-tiles").innerHTML = '<p class="note">The map could not be loaded.</p>'; return; }
+  const T = X.by_type || [], items = T.reduce((a, t) => a + t.items, 0), mapped = T.reduce((a, t) => a + t.mapped, 0),
+        links = (X.via || []).reduce((a, v) => a + v.links, 0), errs = T.reduce((a, t) => a + t.errors, 0);
+  const live = L && L.state === "running" && typeof L.mapped === "number" ? L.mapped : null;
+  $("#dp-tiles").innerHTML = [["Mapped", n(live ?? mapped), `of ${n(items)} (${pct(live ?? mapped, items)})${live !== null ? ", live" : ""}`],
+    ["Links", n(links), "as of the newest publish"], ["Could not be read", n(errs), "read again next run"], ["Runs", n((X.runs || []).length), ""]]
+    .map(([l, v, nn]) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("");
+  $("#dp-bar span").style.width = `${(100 * (live ?? mapped) / Math.max(1, items)).toFixed(1)}%`;
+  table("#dp-types", [{ h: "Item type", k: "item_type" }, { h: "What is read", k: "kind" }, { h: "Items", n: 1, f: r => n(r.items) },
+    { h: "Mapped", n: 1, f: r => n(r.mapped) }, { h: "Done", n: 1, f: r => pct(r.mapped, r.items) }, { h: "Links", n: 1, f: r => n(r.links) },
+    { h: "Errors", n: 1, f: r => n(r.errors) }, { h: "Too large", n: 1, f: r => n(r.skipped) }], T);
+  const VIA = { id: "named by item id", address: "used by its service address", related: "registered by ArcGIS Online" };
+  table("#dp-via", [{ h: "Kind", f: v => esc(VIA[v.via] || v.via) }, { h: "Links", n: 1, f: v => n(v.links) }, { h: "Items with one", n: 1, f: v => n(v.items) }], X.via || []);
+  table("#dp-runs", [{ h: "Started", k: "started" }, { h: "Finished", k: "finished" }, { h: "Read", n: 1, f: r => n(r.read) }, { h: "Of", n: 1, f: r => n(r.todo) },
+    { h: "Errors", n: 1, f: r => n(r.errors) }, { h: "Links", n: 1, f: r => n(r.links) }, { h: "Mapped after", n: 1, f: r => `${n(r.mapped)} of ${n(r.eligible)}` },
+    { h: "At once", n: 1, f: r => n(r.at_once) }], X.runs || []);
+  table("#dp-errors", [{ h: "Item", f: r => `<a href="#bk:${esc(r.item_id)}">${esc(r.title || r.item_id)}</a>` }, { h: "Type", k: "item_type" },
+    { h: "Owner", k: "owner" }, { h: "What happened", k: "status" }, { h: "When", f: r => esc(String(r.read_at || "").slice(0, 16)) }], X.errors || []);
+}
+
 async function sweepView(open) {
   $("#sweep").classList.toggle("sw-single", !!open);
   if (open) return sweepDetail(open);
@@ -1426,7 +1472,7 @@ function testedView() {
     { h: "Status", f: x => x.ok ? '<span class="bk-ok">passed</span>' : '<span class="muted">to test</span>' },
     { h: "Sets", f: x => (x.sets || []).map(id => `<a href="#set:${encodeURIComponent(id)}">${esc(id.replace("20261207-test-delete-", "test "))}</a>`).join("<br>") }], CASES);
 }
-const REDRAW = { sweep: () => sweepView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
+const REDRAW = { deps: () => depsView(), sweep: () => sweepView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   $("#backup")?.classList.remove("bk-single");

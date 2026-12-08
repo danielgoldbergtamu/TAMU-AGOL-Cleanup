@@ -399,6 +399,27 @@ def sweep_live(request: Request):
     return JSONResponse({**b, "age_minutes": round(age, 1), "stalled": stalled}, headers={"Cache-Control": "no-store"})
 
 
+DEPS_LIVE = "dependency-map-live.json"   # written by tools/dependency_map.py beside the site's database
+
+
+@app.get("/api/deps-live")
+def deps_live(request: Request):
+    """Where the dependency map's run is right now (Dan, 8 December 2026), and whether a running one has gone quiet
+    (no word for 10 minutes: it writes every 200 items)."""
+    require_user(request)
+    import datetime as dt
+    path = os.path.join(OUTPUT_DIR, DEPS_LIVE)
+    if not os.path.exists(path):
+        return JSONResponse({"state": None}, headers={"Cache-Control": "no-store"})
+    try:
+        b = json.load(open(path, encoding="utf-8"))
+        age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(b["at"])).total_seconds() / 60
+    except (ValueError, KeyError, TypeError, OSError):
+        return JSONResponse({"state": "unreadable"}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({**b, "age_minutes": round(age, 1), "quiet": b.get("state") == "running" and age > 10},
+                        headers={"Cache-Control": "no-store"})
+
+
 @app.get("/healthz")
 async def healthz():
     """For the cluster's probes: up, and whether the daily job has published the site's database. No data."""

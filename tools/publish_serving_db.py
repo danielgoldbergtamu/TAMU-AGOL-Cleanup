@@ -39,7 +39,7 @@ TABLES = ["SNAP_MemberStatus", "SNAP_UnitUsage", "SNAP_RemovalSummary", "RUNS",
           # group verifications (LIFEBOAT_Check's own evidence is published apart, newest per item: LIFEBOAT_Evidence)
           "DELETE_Evidence", "LIFEBOAT_AccountCheck", "LIFEBOAT_GroupCheck",
           # the org-wide dependency map, for the delete gate "nobody current depends on it" (kubernetes-config#279)
-          "AGOL_ItemDeps", "AGOL_ItemDepsRead"]
+          "AGOL_ItemDeps", "AGOL_ItemDepsRead", "AGOL_ItemDepsRuns"]
 NEWEST = ["OrganizationMembers_", "OrganizationItems_"]
 # How long a removed item or account stays in the Lifeboat before it may be removed from there too (Dan, 7 December
 # 2026: "180 days"). The site only lists what has reached it; nothing is removed from the Lifeboat by this project

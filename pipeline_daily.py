@@ -30,6 +30,8 @@ Usage:
     python pipeline_daily.py [--skip-groups] [--members-csv F --items-csv F] [--mqs-csv F]   (files: for tests)
     python pipeline_daily.py --dashboards-only    only steps 7 and 8, from what the database already holds (and
                                                   the Lifeboat inbox)
+    python pipeline_daily.py --dependencies-only [--minutes N]   only the dependency map (step 3b) and step 8, at
+                                                  any time (kubernetes-config 18-dependency-map.ps1)
     python pipeline_daily.py --handover-only      only the hand-over and step 8: the Lifeboat inbox and the deletion
                                                   ledger taken in, then published (seconds, not minutes;
                                                   kubernetes-config#259). The site reads those tables live, so the
@@ -198,7 +200,12 @@ def main():
                         help="only rebuild the site's data from what the database holds, and publish it (no ArcGIS Online)")
     parser.add_argument("--handover-only", action="store_true",
                         help="only take in the Lifeboat and ledger hand-over and publish (no dashboards, no ArcGIS Online)")
+    parser.add_argument("--dependencies-only", action="store_true",
+                        help="only the dependency map (new and changed items) and publish, at any time (Dan, 8 December 2026)")
+    parser.add_argument("--minutes", type=float, help="with --dependencies-only: the time cap (default AGOL_DEPS_MINUTES or 90)")
     args = parser.parse_args()
+    if args.dependencies_only:
+        return dependencies_only(args.minutes)
     if args.dashboards_only:
         return rebuild_dashboards()
     if args.handover_only:
@@ -282,6 +289,20 @@ def rebuild_dashboards():
             step("publish-db", ["tools/publish_serving_db.py"], run)
             run.note(groups=groups, removal_summary=removal)
             print(f"dashboards rebuilt in {(datetime.datetime.now() - started).seconds // 60} min, from {groups} and {removal}")
+    finally:
+        publish_final()
+
+
+def dependencies_only(minutes=None):
+    """--dependencies-only: the dependency map (tools/dependency_map.py, new and changed items) and publish, started by
+    hand whenever the maintainer wants (18-dependency-map.ps1), not only in the 06:30 run. Read-only in ArcGIS Online."""
+    try:
+        with Run(None, "dependencies") as run:
+            os.environ["AGOL_RUN_ID"] = run.run_id
+            step("read-only-check", ["tools/check_read_only.py"], run)
+            step("dependencies", ["tools/dependency_map.py", "--max-minutes",
+                                  str(minutes or os.environ.get("AGOL_DEPS_MINUTES") or "90")], run)
+            step("publish-db", ["tools/publish_serving_db.py"], run)
     finally:
         publish_final()
 

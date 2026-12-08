@@ -879,7 +879,38 @@ def sweep(con, named):
             "failures": failures, "runs": runs}
 
 
-VIEWS = {"sweep": sweep, "removals_done": removals_done, "students": students, "base": base, "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
+def dependencies(con, named):
+    """The org-wide dependency map's progress (tools/dependency_map.py; Dan, 8 December 2026: "view the progress of the
+    dependency map"): how much of each item type is mapped, the links found by kind, the runs, and the latest errors."""
+    if not named:
+        return None
+    import sys as _s, os as _o
+    _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))), "tools"))
+    from dependency_types import DEFINITION_TYPES, RELATED_TYPES
+    types = sorted(DEFINITION_TYPES | RELATED_TYPES)
+    have_item = has(con, "DASH_Item")
+    if not has(con, "AGOL_ItemDepsRead"):
+        totals = rows(con, "SELECT item_type, COUNT(*) AS items FROM DASH_Item WHERE item_type IN (SELECT UNNEST(?)) GROUP BY 1",
+                      [types]) if have_item else []
+        return {"edition": "full", "by_type": [{**t, "mapped": 0, "errors": 0, "links": 0} for t in totals], "via": [], "runs": [],
+                "errors": [], "started": False}
+    by_type = rows(con, """WITH e AS (SELECT item_type, COUNT(*) AS items FROM DASH_Item WHERE item_type IN (SELECT UNNEST(?)) GROUP BY 1),
+        r AS (SELECT item_type, COUNT(*) FILTER (WHERE status NOT LIKE 'error%') AS mapped, COUNT(*) FILTER (WHERE status LIKE 'error%') AS errors,
+                     SUM(links) AS links, COUNT(*) FILTER (WHERE status LIKE 'skipped%') AS skipped FROM AGOL_ItemDepsRead GROUP BY 1)
+        SELECT e.item_type, e.items, COALESCE(r.mapped, 0) AS mapped, COALESCE(r.errors, 0) AS errors, COALESCE(r.skipped, 0) AS skipped,
+               COALESCE(r.links, 0) AS links FROM e LEFT JOIN r USING (item_type) ORDER BY e.items DESC""", [types]) if have_item else []
+    for t in by_type:
+        t["kind"] = "map or app (definition read)" if t["item_type"] in DEFINITION_TYPES else "service (registered links)"
+    via = rows(con, "SELECT via, COUNT(*) AS links, COUNT(DISTINCT item_id) AS items FROM AGOL_ItemDeps GROUP BY 1 ORDER BY 2 DESC")         if has(con, "AGOL_ItemDeps") else []
+    runs = rows(con, "SELECT * FROM AGOL_ItemDepsRuns ORDER BY started DESC LIMIT 30") if has(con, "AGOL_ItemDepsRuns") else []
+    for r_ in runs:
+        r_["started"], r_["finished"] = str(r_["started"])[:16], str(r_["finished"])[:16]
+    errors = rows(con, """SELECT r.item_id, r.item_type, r.status, CAST(r.read_at AS VARCHAR) AS read_at, i.title, i.owner
+        FROM AGOL_ItemDepsRead r LEFT JOIN DASH_Item i USING (item_id) WHERE r.status LIKE 'error%' ORDER BY r.read_at DESC LIMIT 200""")         if have_item else []
+    return {"edition": "full", "by_type": by_type, "via": via, "runs": runs, "errors": errors, "started": True}
+
+
+VIEWS = {"dependencies": dependencies, "sweep": sweep, "removals_done": removals_done, "students": students, "base": base, "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
 def sweep_items(con, named, key):
     """The items and owners behind one part of the sweep page (Dan, 7 December 2026: "drill down into the backup and
     sweep results to see which users and which items have failed", and export them "so they can be re-run with the

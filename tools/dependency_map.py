@@ -40,12 +40,7 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(os.path.join(REPO, ".env"), override=True)
 import agol_db as db  # noqa: E402
 
-DEFINITION_TYPES = {"Web Map", "Web Scene", "Web Mapping Application", "Dashboard", "StoryMap", "Story Map", "Web Experience",
-                    "Form", "Hub Site Application", "Hub Page", "Site Application", "Site Page", "Application",
-                    "Feature Collection", "Workforce Project", "QuickCapture Project", "Web Experience Template",
-                    "Mission", "Solution", "Data Pipeline"}
-RELATED_TYPES = {"Feature Service", "Map Service", "Image Service", "Vector Tile Service", "Scene Service", "Form", "Map Area",
-                 "Web Map", "Web Mapping Application"}
+from dependency_types import DEFINITION_TYPES, RELATED_TYPES  # noqa: E402  (the site reads them too)
 MAX_BYTES = 20 * 1024 * 1024   # a definition larger than this is not read (an installer took 1,025 s: #280)
 ITEM_ID = re.compile(r"\b[0-9a-f]{32}\b")
 URL_RE = re.compile(r"https?://[^\s\"'<>\\]+", re.I)
@@ -68,6 +63,19 @@ def links_of(text, own_id, catalog, by_url):
 
 
 _local = threading.local()
+LIVE_NAME = "dependency-map-live.json"   # beside the site's database, so the site shows a run as it goes (Dan, 8 Dec 2026)
+
+
+def live(**state):
+    """Where this run is, for the site's Dependency map page (written at the start, every 200 items and at the end)."""
+    try:
+        path = os.environ.get("AGOL_DEPS_LIVE") or os.path.join(db.output_dir(), LIVE_NAME)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), **state}, f)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass
 
 
 def session():
@@ -145,7 +153,14 @@ def main(argv=None):
     print(f"catalog {table}: {len(rows)} items, {eligible} to map; {len(todo)} to read this time (new or changed), "
           f"at most {AT_ONCE} at once, for up to {args.max_minutes:g} minutes", flush=True)
 
+    con.execute("CREATE TABLE IF NOT EXISTS AGOL_ItemDepsRuns (started TIMESTAMP, finished TIMESTAMP, read INTEGER, errors INTEGER, "
+                "links INTEGER, todo INTEGER, mapped INTEGER, eligible INTEGER, max_minutes DOUBLE, at_once INTEGER)")
+    mapped0 = con.execute("SELECT COUNT(*) FROM AGOL_ItemDepsRead WHERE status NOT LIKE 'error%'").fetchone()[0]
+    started = datetime.datetime.now()
     t0, stop_at = time.time(), time.time() + args.max_minutes * 60
+    base = {"started": started.astimezone().isoformat(timespec="seconds"), "todo": len(todo), "eligible": eligible,
+            "max_minutes": args.max_minutes, "at_once": AT_ONCE}
+    live(state="running", read=0, errors=0, links=0, mapped=mapped0, **base)
     batch, n, errors, total_links = [], 0, 0, 0
 
     def save(results):
@@ -188,8 +203,13 @@ def main(argv=None):
                 save(batch)
                 batch = []
                 print(f"  {n} of {len(todo)} read ({errors} errors, {total_links} links), {(time.time() - t0) / 60:.1f} min", flush=True)
+                live(state="running", read=n, errors=errors, links=total_links, mapped=mapped0 + n - errors, **base)
     save(batch)
-    have = con.execute("SELECT COUNT(*) FROM AGOL_ItemDepsRead WHERE status = 'ok'").fetchone()[0]
+    have = con.execute("SELECT COUNT(*) FROM AGOL_ItemDepsRead WHERE status NOT LIKE 'error%'").fetchone()[0]
+    con.execute("INSERT INTO AGOL_ItemDepsRuns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [started, datetime.datetime.now(), n, errors, total_links, len(todo), have, eligible, args.max_minutes, AT_ONCE])
+    live(state="finished" if n >= len(todo) else "paused (time cap)", read=n, errors=errors, links=total_links, mapped=have,
+         finished=datetime.datetime.now().astimezone().isoformat(timespec="seconds"), **base)
     print(f"read {n} items this time ({errors} errors, {total_links} links) in {(time.time() - t0) / 60:.1f} min; "
           f"mapped {have} of {eligible} ({100 * have / max(1, eligible):.1f}%)"
           + ("; the rest next run" if n < len(todo) else ""), flush=True)
