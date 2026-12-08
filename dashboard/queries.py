@@ -889,18 +889,20 @@ def dependencies(con, named):
     from dependency_types import DEFINITION_TYPES, RELATED_TYPES
     types = sorted(DEFINITION_TYPES | RELATED_TYPES)
     have_item = has(con, "DASH_Item")
+    kind_of = lambda t: "map or app (definition read)" if t in DEFINITION_TYPES else "service (registered links)"
     if not has(con, "AGOL_ItemDepsRead"):
         totals = rows(con, "SELECT item_type, COUNT(*) AS items FROM DASH_Item WHERE item_type IN (SELECT UNNEST(?)) GROUP BY 1",
                       [types]) if have_item else []
-        return {"edition": "full", "by_type": [{**t, "mapped": 0, "errors": 0, "links": 0} for t in totals], "via": [], "runs": [],
-                "errors": [], "started": False}
+        # before the first run: every column present (a missing one showed NaN and an empty "What is read", 8 Dec 2026)
+        return {"edition": "full", "by_type": [{**t, "mapped": 0, "errors": 0, "links": 0, "skipped": 0, "kind": kind_of(t["item_type"])}
+                                               for t in totals], "via": [], "runs": [], "errors": [], "started": False}
     by_type = rows(con, """WITH e AS (SELECT item_type, COUNT(*) AS items FROM DASH_Item WHERE item_type IN (SELECT UNNEST(?)) GROUP BY 1),
         r AS (SELECT item_type, COUNT(*) FILTER (WHERE status NOT LIKE 'error%') AS mapped, COUNT(*) FILTER (WHERE status LIKE 'error%') AS errors,
                      SUM(links) AS links, COUNT(*) FILTER (WHERE status LIKE 'skipped%') AS skipped FROM AGOL_ItemDepsRead GROUP BY 1)
         SELECT e.item_type, e.items, COALESCE(r.mapped, 0) AS mapped, COALESCE(r.errors, 0) AS errors, COALESCE(r.skipped, 0) AS skipped,
                COALESCE(r.links, 0) AS links FROM e LEFT JOIN r USING (item_type) ORDER BY e.items DESC""", [types]) if have_item else []
     for t in by_type:
-        t["kind"] = "map or app (definition read)" if t["item_type"] in DEFINITION_TYPES else "service (registered links)"
+        t["kind"] = kind_of(t["item_type"])
     via = rows(con, "SELECT via, COUNT(*) AS links, COUNT(DISTINCT item_id) AS items FROM AGOL_ItemDeps GROUP BY 1 ORDER BY 2 DESC")         if has(con, "AGOL_ItemDeps") else []
     runs = rows(con, "SELECT * FROM AGOL_ItemDepsRuns ORDER BY started DESC LIMIT 30") if has(con, "AGOL_ItemDepsRuns") else []
     for r_ in runs:

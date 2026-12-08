@@ -70,8 +70,11 @@ These come from the project's experience and are not optional:
 
    **The dependency map** (`tools/dependency_map.py`): a daily step, or started by hand at any time with
    kubernetes-config `18-dependency-map.ps1 [-Minutes N]` (`pipeline_daily.py --dependencies-only`); its progress is
-   live on the site under Dependency map > Progress (`dependency-map-live.json`, `AGOL_ItemDepsRuns`). A long hand
-   run must end before 06:30, when the daily run needs the database.
+   live on the site under Dependency map > Progress (`dependency-map-live.json`, `AGOL_ItemDepsRuns`), which also has
+   the start command with a Copy button. A hand run has **no time cap** (Dan, 8 December 2026: "We need to run the
+   whole thing so why would we put a limit?"); it only stops starting new items at 06:15 Chicago time
+   (`--stop-before 06:15`), out of the way of the 06:30 daily run, which needs the same database. Work is saved
+   every 200 items, so a stop loses nothing. The daily run keeps its 90-minute slice (`AGOL_DEPS_MINUTES`).
 
    **`live --no-layer-checks`** (Dan, 8 December 2026): the Lifeboat recheck before the delete skips feature
    services' layer structure, counts and first features, for ancient accounts whose layers cannot have changed since

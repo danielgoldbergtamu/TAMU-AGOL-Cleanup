@@ -31,7 +31,7 @@ Usage:
     python pipeline_daily.py --dashboards-only    only steps 7 and 8, from what the database already holds (and
                                                   the Lifeboat inbox)
     python pipeline_daily.py --dependencies-only [--minutes N]   only the dependency map (step 3b) and step 8, at
-                                                  any time (kubernetes-config 18-dependency-map.ps1)
+                                                  any time, until done (stops before 06:30) (kubernetes-config 18-dependency-map.ps1)
     python pipeline_daily.py --handover-only      only the hand-over and step 8: the Lifeboat inbox and the deletion
                                                   ledger taken in, then published (seconds, not minutes;
                                                   kubernetes-config#259). The site reads those tables live, so the
@@ -202,7 +202,8 @@ def main():
                         help="only take in the Lifeboat and ledger hand-over and publish (no dashboards, no ArcGIS Online)")
     parser.add_argument("--dependencies-only", action="store_true",
                         help="only the dependency map (new and changed items) and publish, at any time (Dan, 8 December 2026)")
-    parser.add_argument("--minutes", type=float, help="with --dependencies-only: the time cap (default AGOL_DEPS_MINUTES or 90)")
+    parser.add_argument("--minutes", type=float, help="with --dependencies-only: a time cap (default: none, until done; it "
+                        "always stops starting new items at 06:15, before the 06:30 daily run)")
     args = parser.parse_args()
     if args.dependencies_only:
         return dependencies_only(args.minutes)
@@ -300,8 +301,9 @@ def dependencies_only(minutes=None):
         with Run(None, "dependencies") as run:
             os.environ["AGOL_RUN_ID"] = run.run_id
             step("read-only-check", ["tools/check_read_only.py"], run)
-            step("dependencies", ["tools/dependency_map.py", "--max-minutes",
-                                  str(minutes or os.environ.get("AGOL_DEPS_MINUTES") or "90")], run)
+            # no cap: the whole map (Dan, 8 December 2026: "We need to run the whole thing so why would we put a limit?");
+            # only out of the way of the 06:30 run, which needs the same database. Saved every 200 items, so nothing is lost.
+            step("dependencies", ["tools/dependency_map.py", "--max-minutes", str(minutes or 0), "--stop-before", "06:15"], run)
             step("publish-db", ["tools/publish_serving_db.py"], run)
     finally:
         publish_final()

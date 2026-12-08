@@ -12,7 +12,8 @@ How (the catalog-lookup method of A. Charvin's article, measured against Esri's 
     registers itself (views, service definitions, forms);
   - an item is read again only when its "Date Modified" in the catalog changes (or its last read failed);
   - at most AGOL_AT_ONCE requests in flight (default 2: Dan, "a bit of parallel against AGOL"), read-only account;
-  - --max-minutes caps a run (the daily run: AGOL_DEPS_MINUTES, default 90). The first full build is about 117,000
+  - --max-minutes caps a run (0: no cap); --stop-before HH:MM stops it at a time of day (a hand run: 06:15, before
+    the 06:30 daily run). (the daily run: AGOL_DEPS_MINUTES, default 90). The first full build is about 117,000
     items at about 0.3 s each, 2 at once: some 10 hours, spread over about a week of daily runs, maps and apps first
     (about 75,000, the dependants the gate asks about: about 4 days). Each run saves as it goes.
 
@@ -122,9 +123,29 @@ def read_one(row, catalog, by_url):
     return iid, typ, modified, status, links
 
 
+def stop_time(now, max_minutes=0, stop_before=None, tz="America/Chicago"):
+    """When to stop starting new items, and why: the time cap (0: none) or the clock time, whichever comes first. Work is
+    saved every 200 items, so a stop loses nothing; the next run starts where this one stopped."""
+    stops = []
+    if max_minutes:
+        stops.append((now + max_minutes * 60, "time cap"))
+    if stop_before:
+        from zoneinfo import ZoneInfo
+        h, m = (int(x) for x in stop_before.split(":"))
+        here = datetime.datetime.fromtimestamp(now, ZoneInfo(tz))
+        at = here.replace(hour=h, minute=m, second=0, microsecond=0)
+        if at <= here:
+            at += datetime.timedelta(days=1)
+        stops.append((at.timestamp(), f"stopped before {stop_before} for the daily run"))
+    return min(stops) if stops else (float("inf"), "")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--max-minutes", type=float, default=90, help="stop starting new items after this long (saved as it goes)")
+    ap.add_argument("--max-minutes", type=float, default=90, help="stop starting new items after this long (saved as it goes); "
+                    "0: no time cap, read until every new and changed item is mapped")
+    ap.add_argument("--stop-before", metavar="HH:MM", help="stop starting new items at this time of day (America/Chicago), "
+                    "so a hand run is out of the way of the 06:30 daily run, which needs the database")
     ap.add_argument("--limit", type=int, help="read at most this many items (tests)")
     args = ap.parse_args(argv)
 
@@ -151,13 +172,15 @@ def main(argv=None):
         todo = todo[:args.limit]
     eligible = sum(1 for _, t, _, _ in rows if t in DEFINITION_TYPES or t in RELATED_TYPES)
     print(f"catalog {table}: {len(rows)} items, {eligible} to map; {len(todo)} to read this time (new or changed), "
-          f"at most {AT_ONCE} at once, for up to {args.max_minutes:g} minutes", flush=True)
+          f"at most {AT_ONCE} at once, " + (f"for up to {args.max_minutes:g} minutes" if args.max_minutes else "until done")
+          + (f", stopping before {args.stop_before}" if args.stop_before else ""), flush=True)
 
     con.execute("CREATE TABLE IF NOT EXISTS AGOL_ItemDepsRuns (started TIMESTAMP, finished TIMESTAMP, read INTEGER, errors INTEGER, "
                 "links INTEGER, todo INTEGER, mapped INTEGER, eligible INTEGER, max_minutes DOUBLE, at_once INTEGER)")
     mapped0 = con.execute("SELECT COUNT(*) FROM AGOL_ItemDepsRead WHERE status NOT LIKE 'error%'").fetchone()[0]
     started = datetime.datetime.now()
-    t0, stop_at = time.time(), time.time() + args.max_minutes * 60
+    t0 = time.time()
+    stop_at, why_stop = stop_time(t0, args.max_minutes, args.stop_before)
     base = {"started": started.astimezone().isoformat(timespec="seconds"), "todo": len(todo), "eligible": eligible,
             "max_minutes": args.max_minutes, "at_once": AT_ONCE}
     live(state="running", read=0, errors=0, links=0, mapped=mapped0, **base)
@@ -208,7 +231,7 @@ def main(argv=None):
     have = con.execute("SELECT COUNT(*) FROM AGOL_ItemDepsRead WHERE status NOT LIKE 'error%'").fetchone()[0]
     con.execute("INSERT INTO AGOL_ItemDepsRuns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [started, datetime.datetime.now(), n, errors, total_links, len(todo), have, eligible, args.max_minutes, AT_ONCE])
-    live(state="finished" if n >= len(todo) else "paused (time cap)", read=n, errors=errors, links=total_links, mapped=have,
+    live(state="finished" if n >= len(todo) else f"paused ({why_stop})", read=n, errors=errors, links=total_links, mapped=have,
          finished=datetime.datetime.now().astimezone().isoformat(timespec="seconds"), **base)
     print(f"read {n} items this time ({errors} errors, {total_links} links) in {(time.time() - t0) / 60:.1f} min; "
           f"mapped {have} of {eligible} ({100 * have / max(1, eligible):.1f}%)"

@@ -26,6 +26,18 @@ def main():
     # an address whose item is already named by id is not counted twice
     assert dm.links_of(f'"{C}" "{svc}"', M, catalog, by_url) == [(C, "id")]
 
+    # a hand run has no time cap; it only stops starting new items at 06:15 Chicago time, for the 06:30 daily run
+    import datetime
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("America/Chicago")
+    t = datetime.datetime(2026, 12, 8, 9, 0, tzinfo=tz).timestamp()
+    assert dm.stop_time(t) == (float("inf"), "")
+    at, why = dm.stop_time(t, 0, "06:15")
+    assert datetime.datetime.fromtimestamp(at, tz) == datetime.datetime(2026, 12, 9, 6, 15, tzinfo=tz) and "06:15" in why
+    assert dm.stop_time(t, 60, "06:15")[1] == "time cap"   # whichever comes first
+    t = datetime.datetime(2026, 12, 9, 5, 0, tzinfo=tz).timestamp()
+    assert datetime.datetime.fromtimestamp(dm.stop_time(t, 0, "06:15")[0], tz).hour == 6
+
     # the delete gate: a current owner's map that uses a layer only by its address is seen through the map
     tmp = tempfile.mkdtemp()
     serve = os.path.join(tmp, "serve.duckdb")
