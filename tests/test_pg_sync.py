@@ -107,12 +107,36 @@ def with_postgres():
     assert left == 0, "a temporary table was left behind"
     log = dict(admin.execute("SELECT outcome, COUNT(*) FROM synctest._pg_sync_log GROUP BY 1").fetchall())
     assert log.get("copied", 0) >= 8 and log.get("dropped") == 2 and not any(k.startswith("failed") for k in log), log
+    compare_sweep_and_handover(admin)
     # Postgres not answering: the writer is told nothing and carries on
     os.environ["PGPORT"] = "1"
     r = ps.sync(con, schema="synctest", quiet=True)
     assert r["failed"] and not r["copied"], r
     os.environ.pop("PGPORT")
     print("  Postgres part passed")
+
+
+def compare_sweep_and_handover(admin):
+    """tools/pg_compare_sweep.py: run by run, the sweep's rows against the job database's."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import pg_compare_sweep as pcs
+    for s in ("cmp_sweep", "cmp_job"):
+        admin.execute(f"DROP SCHEMA IF EXISTS {s} CASCADE")
+        admin.execute(f"CREATE SCHEMA {s}")
+    admin.execute('CREATE TABLE cmp_sweep."SWEEP_HandedOver" (run_id text, handed_at timestamp, file text)')
+    admin.execute("""INSERT INTO cmp_sweep."SWEEP_HandedOver" VALUES ('r1', now(), 'f'), ('r2', now(), 'f'), ('r3', now(), 'f')""")
+    admin.execute('CREATE TABLE cmp_sweep."LIFEBOAT_Check" (run_id text, item_id text, result text, extra text)')
+    admin.execute("""INSERT INTO cmp_sweep."LIFEBOAT_Check" VALUES ('r1','a','ok','x'), ('r1','b','missing','x'),
+                     ('r2','c','ok','x'), ('r3','d','ok','x'), ('r9','e','ok','x')""")
+    # the job database: r1 the same (it lacks the sweep's newer column "extra", which is left out), r2 differs, r3 not taken in
+    admin.execute('CREATE TABLE cmp_job."LIFEBOAT_Check" (run_id text, item_id text, result text, workstation text)')
+    admin.execute("""INSERT INTO cmp_job."LIFEBOAT_Check" VALUES ('r1','b','missing','w'), ('r1','a','ok','w'), ('r2','c','failed','w')""")
+    out = pcs.compare(admin, sweep="cmp_sweep", job="cmp_job")
+    assert len(out) == 1, out
+    t, agree, not_yet, differ, which = out[0]
+    assert (t, agree, not_yet, differ) == ("LIFEBOAT_Check", 1, 1, 1) and which[0].startswith("r2 "), out
+    assert admin.execute("SELECT runs_differ FROM cmp_job._pg_compare").fetchone()[0] == 1
+    assert "1 differ" in pcs.report(out)
 
 
 def main():

@@ -121,15 +121,21 @@ def run_and_hand_over(args, label, check_args):
 # 8 December 2026, 73 s to copy after every batch of under 2 minutes); nothing outside the sweep reads it, and the
 # hand-over does not carry it
 SWEEP_ONLY = ("LIFEBOAT_Items",)
+# at most every 5 minutes, and at the end of each pass (8 December 2026: owner batches with nothing to check take 10
+# to 15 s, and a copy after each took about 3.5 s of them)
+COPY_SECONDS = 300
+_copied_at = [0.0]
 
 
-def to_postgres(args):
+def to_postgres(args, now=False):
     """The sweep's own tables, copied into Postgres schema sweep after each batch (kubernetes-config#289 phase 3,
     D-0180), apart from the job database's (which has its own LIFEBOAT_* tables, from the hand-over). The hand-over
-    stays until the two have been compared. Never stops the sweep."""
+    stays until the two have been compared (tools/pg_compare_sweep.py). Never stops the sweep. At most every
+    COPY_SECONDS; now: whatever the time since the last copy (the end of a pass)."""
     import duckdb
-    if not agol_pg.configured():
+    if not agol_pg.configured() or (not now and time.time() - _copied_at[0] < COPY_SECONDS):
         return
+    _copied_at[0] = time.time()
     with duckdb.connect(args.db) as c:
         r = agol_pg_sync.sync(c, source="sweep", schema="sweep", quiet=True, exclude=SWEEP_ONLY)
     log(f"postgres: {len(r['copied'])} table(s) copied, {r['same']} unchanged, {r['seconds']} s"
@@ -204,6 +210,7 @@ def main(argv=None):
                 log(f"{y}: failed, retried next pass:\n{traceback.format_exc()}")
                 wait_for(args.retry_minutes * 60, "a year failed: waiting to go on")
         prune(args.inbox, args.keep_days)
+        to_postgres(args, now=True)
         log(f"pass {passes} done: {checked_pass} items checked" + (f"; failed years {failed}" if failed else ""))
         if args.once:
             return

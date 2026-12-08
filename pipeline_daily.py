@@ -302,6 +302,21 @@ def publish_final():
     if result.returncode != 0:
         print("the final publish failed; the site keeps the copy published during the run")
     to_postgres("the end of the run")   # the run's own status, and anything written between steps
+    compare_sweep()
+
+
+def compare_sweep():
+    """The sweep's results in Postgres against what the hand-over delivered (tools/pg_compare_sweep.py, #289 phase 3):
+    recorded each run, so the inbox can be retired once they have agreed for a week. Never stops the run."""
+    if not agol_pg.configured():
+        return
+    try:
+        sys.path.insert(0, os.path.join(SCRIPT_DIR, "tools"))
+        import pg_compare_sweep as pcs
+        with agol_pg.connect("agol compare sweep") as c:
+            print("  " + pcs.report(pcs.compare(c)), flush=True)
+    except Exception as e:
+        print(f"  sweep against hand-over: not compared ({str(e)[:200]})", flush=True)
 
 
 def newest(pattern):

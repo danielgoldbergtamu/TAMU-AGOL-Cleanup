@@ -258,8 +258,11 @@ image, checking a run) is in the private kubernetes-config repository, folder `1
   transaction. It runs after each daily step and at the end of every run (`pipeline_daily.to_postgres`), every
   5 minutes of the item dependencies run, and after every sweep batch (into schema `sweep`, apart from the job
   database's `public`). `_pg_sync` holds each table's fingerprint, and `_pg_sync_log` every copy, with how long it
-  took. A failure never stops a writer, because DuckDB stays the record until phase 6. The hand-over inbox stays
-  until the sweep's tables in Postgres have been compared with it. The end state is 1C: every writer in plain
+  took. A failure never stops a writer, because DuckDB stays the record until phase 6. The sweep copies at most
+  every 5 minutes, plus at the end of each pass, and never copies its `LIFEBOAT_Items` working list (4.8 million
+  rows). The hand-over inbox stays until the sweep's tables in Postgres agree with it run by run.
+  `tools/pg_compare_sweep.py` runs at the end of every daily run and records the result in `public._pg_compare`;
+  it is the first code in plain Postgres SQL. The end state is 1C: every writer in plain
   Postgres SQL, and no DuckDB file. The CI build tests both modules against a throwaway Postgres
   (`.github/workflows/image.yml`, job `test-postgres`) before it builds the image.
 - The daily job stops unless its AGOL account can only view (`tools/check_read_only.py`). Never widen
