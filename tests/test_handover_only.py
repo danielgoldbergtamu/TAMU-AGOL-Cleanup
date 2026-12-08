@@ -1,4 +1,4 @@
-"""--handover-only takes in the hand-over and publishes, without building the dashboards (kubernetes-config#259).
+"""--handover-only takes in the hand-over and copies it to Postgres, without building the dashboards (kubernetes-config#259).
     python tests/test_handover_only.py"""
 import os
 import sys
@@ -20,7 +20,7 @@ def main():
     sys.argv = ["pipeline_daily.py", "--handover-only"]
     p.main()
     assert taken, "the hand-over was not taken in"
-    assert steps == ["publish-db", "final"], steps
+    assert steps == ["final"], steps
     print("handover_only: all tests passed")
 
 

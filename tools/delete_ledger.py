@@ -14,7 +14,7 @@ They live in the Lifeboat check's database (data/lifeboat-check.duckdb, --db), s
 kubernetes-config's 16-send-lifeboat-check.ps1 hand them to the cluster with the check's results, and the site's
 "Removals done" page shows them. Since phase 5 of kubernetes-config#289 (D-0182), every command also copies them into
 the cluster's Postgres (schema ledger, tools/ledger_pg.py), and dry and live runs read their facts about accounts and
-items from Postgres (--serve postgres, the default) rather than a downloaded agol-serve.duckdb. They name people and items: never in a repository or an email.
+items from Postgres (--serve postgres, the default) rather than a downloaded DuckDB copy (retired in phase 6, D-0184). They name people and items: never in a repository or an email.
 
 new-set and dry-run delete nothing. `live` runs the set against ArcGIS Online (tools/delete_live.py,
 kubernetes-config#237), and only after the maintainer has written, in chat and in his own words, that he has reviewed
@@ -380,13 +380,13 @@ def main(argv=None):
     d.add_argument("--csv", required=True)
     d.add_argument("--serve", default="postgres",
                    help="where the facts about accounts and items are read, to show which path each owner takes: postgres "
-                        "(default: the cluster's, through kubectl; D-0182) or a copy of agol-serve.duckdb")
+                        "(default: the cluster's, through kubectl; D-0182) or a DuckDB file holding the same tables (the tests)")
     l_ = sub.add_parser("live", help="run the set against ArcGIS Online: ONLY on the maintainer's go-ahead in chat")
     l_.add_argument("--set", required=True)
     l_.add_argument("--csv", required=True)
     l_.add_argument("--serve", default="postgres",
-                    help="where the facts are read: postgres (default: the cluster's, holding today's Entra lookup) or a copy "
-                         "of agol-serve.duckdb made from it")
+                    help="where the facts are read: postgres (default: the cluster's, holding today's Entra lookup) or a DuckDB "
+                         "file holding the same tables (the tests)")
     l_.add_argument("--confirm", required=True, help="the set id again")
     l_.add_argument("--cap", type=int, default=200, help="most changes (made private, deleted) in this run")
     l_.add_argument("--limit", type=int, help="only the first N rows of the set (the restore test: 1)")

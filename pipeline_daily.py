@@ -19,9 +19,12 @@ Steps, each its own process (DuckDB has one writer at a time; each step opens th
   6. snapshot          one row per member for this report date (dashboard/build_dashboard_data.py); a rerun on the
                        same date adds another, and the newest is the one shown
   7. dashboards        both editions' data, into the database (DASH_* tables) (dashboard/build_full_dashboard.py)
-  8. publish-db        the website's read-only copy of the tables it reads (tools/publish_serving_db.py); before it,
-                       the Lifeboat check's results left in the Lifeboat inbox (AGOL_LIFEBOAT_INBOX, default
-                       data/lifeboat-inbox; tools/lifeboat_export.py on the workstation) are added, for the review page
+  8. hand-over         the Lifeboat check's results left in the Lifeboat inbox (AGOL_LIFEBOAT_INBOX, default
+                       data/lifeboat-inbox; tools/lifeboat_export.py on the workstation), for the review page
+
+After every step, and at the end of the run, the tables that changed are copied to PostgreSQL, which the site reads
+(agol_pg_sync, tools/pg_site_tables.py). Until phase 6 of kubernetes-config#289 (D-0184) the site read a DuckDB copy
+published as a step 8 (agol-serve.duckdb); that copy is no longer made.
 
 Nothing here changes or removes anything in ArcGIS Online, and it never saves a delete status: removals stay a
 separate, manual step after the maintainer's written approval (CLAUDE.md, "Deleting").
@@ -29,11 +32,11 @@ separate, manual step after the maintainer's written approval (CLAUDE.md, "Delet
 Usage:
     python pipeline_daily.py [--skip-groups] [--members-csv F --items-csv F] [--mqs-csv F]   (files: for tests)
     python pipeline_daily.py --dashboards-only    only steps 7 and 8, from what the database already holds (and
-                                                  the Lifeboat inbox)
-    python pipeline_daily.py --dependencies-only [--minutes N]   only the item dependencies (step 3b) and step 8, at
-                                                  any time, until done (stops before 06:30) (kubernetes-config 18-item-dependencies.ps1)
-    python pipeline_daily.py --handover-only      only the hand-over and step 8: the Lifeboat inbox and the deletion
-                                                  ledger taken in, then published (seconds, not minutes;
+                                                  the Lifeboat inbox), then copied to Postgres
+    python pipeline_daily.py --dependencies-only [--minutes N]   only the item dependencies (step 3b), copied to
+                                                  Postgres as it goes, at any time, until done (stops before 06:30) (kubernetes-config 18-item-dependencies.ps1)
+    python pipeline_daily.py --handover-only      only the hand-over (step 8): the Lifeboat inbox and the deletion
+                                                  ledger taken in, then copied to Postgres (seconds, not minutes;
                                                   kubernetes-config#259). The site reads those tables live, so the
                                                   dashboards (step 7) need not be built again for them.
 """
@@ -299,7 +302,6 @@ def main():
             step("dashboards", ["dashboard/build_full_dashboard.py", "--removal-summary", os.path.join(removal, "removal_summary.csv"),
                                 "--groups", groups], run)
             lifeboat_results(run)
-            step("publish-db", ["tools/publish_serving_db.py"], run)
 
             status = {"run_id": run.run_id, "started": started.isoformat(timespec="seconds"),
                       "finished": datetime.datetime.now().isoformat(timespec="seconds"), "groups": groups}
@@ -313,12 +315,8 @@ def main():
 
 
 def publish_final():
-    """Once more after a run is marked succeeded or failed, so the site's copy of RUNS shows how it ended (the
-    publish-db step inside the run copies it while the run still reads "running"). After a failure the site keeps
-    the last good data and shows the failed run."""
-    result = subprocess.run([sys.executable, "-u", "tools/publish_serving_db.py"], cwd=SCRIPT_DIR)
-    if result.returncode != 0:
-        print("the final publish failed; the site keeps the copy published during the run")
+    """Once more after a run is marked succeeded or failed, so the site's RUNS shows how it ended (the copies after
+    each step see the run still "running"). After a failure the site keeps the last good data and shows the failed run."""
     to_postgres("the end of the run")   # the run's own status, and anything written between steps
     compare_sweep()
 
@@ -358,7 +356,6 @@ def rebuild_dashboards():
             removal = newest(("**", "removal", "removal_summary.csv"))
             step("dashboards", ["dashboard/build_full_dashboard.py", "--removal-summary", removal, "--groups", groups], run)
             lifeboat_results(run)
-            step("publish-db", ["tools/publish_serving_db.py"], run)
             run.note(groups=groups, removal_summary=removal)
             print(f"dashboards rebuilt in {(datetime.datetime.now() - started).seconds // 60} min, from {groups} and {removal}")
     finally:
@@ -375,22 +372,20 @@ def dependencies_only(minutes=None):
             # no cap: every item (Dan, 8 December 2026: "We need to run the whole thing so why would we put a limit?");
             # only out of the way of the 06:30 run, which needs the same database. Saved every 200 items, so nothing is lost.
             step("dependencies", ["tools/item_dependencies.py", "--max-minutes", str(minutes or 0), "--stop-before", "06:15"], run, show=True)
-            step("publish-db", ["tools/publish_serving_db.py"], run)
     finally:
         publish_final()
 
 
 def take_handover():
     """--handover-only (Dan, 7 December 2026, kubernetes-config#259): the Lifeboat check's and the deletion ledger's
-    hand-over files taken in, then published. build_full_dashboard.py reads none of the LIFEBOAT_* or DELETE_* tables
+    hand-over files taken in, then copied to Postgres. build_full_dashboard.py reads none of the LIFEBOAT_* or DELETE_* tables
     (the site reads them live, dashboard/queries.py), so after a hand-over its 7 minutes change nothing."""
     try:
         with Run(None, "handover") as run:
             os.environ["AGOL_RUN_ID"] = run.run_id
             started = datetime.datetime.now()
             taken = lifeboat_results(run)
-            step("publish-db", ["tools/publish_serving_db.py"], run)
-            print(f"hand-over taken in and published in {(datetime.datetime.now() - started).seconds} s: {len(taken)} file(s)")
+            print(f"hand-over taken in in {(datetime.datetime.now() - started).seconds} s: {len(taken)} file(s)")
     finally:
         publish_final()
 

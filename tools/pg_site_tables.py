@@ -1,7 +1,7 @@
 """Builds, in plain Postgres SQL, the tables the site derives from the job's tables: phase 4 of the move to one
 database (kubernetes-config#289; Dan, 8 December 2026, D-0181: "1a").
 
-Why: the site used to read a DuckDB copy that tools/publish_serving_db.py published at the end of each run, with a few
+Why: the site used to read a DuckDB copy that tools/publish_serving_db.py (removed in phase 6, D-0184) published at the end of each run, with a few
 tables worked out on the way. Phase 4 has the site read Postgres, where the job's tables arrive after each step
 (agol_pg_sync, phase 3, in schema public, names in lower case). The worked-out tables are built here, from those, in
 schema "site", the same as publish_serving_db.py builds them in DuckDB (each one says which it follows):

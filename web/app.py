@@ -1,9 +1,8 @@
 """The dashboard site: the dashboard page and its data, behind Auth0 sign-in.
 
 The page (dashboard/full_template.html, in the image) holds no data. It asks /api/v1/<view> for each view, which
-this app answers from the read-only copy of the database that the daily job (pipeline_daily.py) leaves in
-AGOL_OUTPUT_DIR (agol-serve.duckdb, tools/publish_serving_db.py; the queries are dashboard/queries.py). This app
-never opens a database for writing and never touches ArcGIS Online.
+this app answers from PostgreSQL as the site's read-only role (agol_site, the PG* variables; the queries are
+dashboard/queries.py). This app never writes a database and never touches ArcGIS Online.
 
 Who gets in (fail closed: with neither setting, nobody does):
   AUTH_REQUIRED_ROLE    a role the Auth0 user must have, read from the ID token's AUTH_ROLES_CLAIM
@@ -14,9 +13,8 @@ Settings (environment, or .env beside the repository):
   AUTH_ROLES_CLAIM      the custom claim that carries roles (an Auth0 Action adds it), e.g. https://example.edu/roles
   SESSION_SECRET        a long random string that signs the session cookie
   PUBLIC_URL            the site's address, for the sign-in callback and sign-out (e.g. https://agol.example.edu)
-  AGOL_OUTPUT_DIR       where the daily job leaves the site's copy of the database (default data/)
-  AGOL_WEB_CACHE_DIR    where this app keeps its own copy of it (default: the system's temporary folder)
-  AGOL_WEB_DB_MEMORY    DuckDB's memory limit (default 512MB)
+  AGOL_OUTPUT_DIR       where the daily job leaves its pages and progress files (default data/)
+  PGHOST, PGDATABASE, PGUSER, PGPASSWORD   the database, as the site's read-only role
   AGOL_WEB_ENV=development and AUTH_DISABLED=1         sign-in off, for a local test only; refused otherwise
 
 Run:  uvicorn web.app:app --host 0.0.0.0 --port 8000
@@ -25,13 +23,9 @@ import asyncio
 import json
 import os
 import secrets
-import shutil
 import sys
-import tempfile
 import threading
 import time
-
-import duckdb
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -45,21 +39,10 @@ load_dotenv(os.path.join(REPO, ".env"), override=False)
 OUTPUT_DIR = os.environ.get("AGOL_OUTPUT_DIR") or os.path.join(REPO, "data")
 TEMPLATE = os.path.join(REPO, "dashboard", "full_template.html")
 EDITIONS = ("full", "published")
-SERVE_DB = "agol-serve.duckdb"
-CACHE_DIR = os.environ.get("AGOL_WEB_CACHE_DIR") or tempfile.gettempdir()   # this pod's own copy of the database
-DB_MEMORY = os.environ.get("AGOL_WEB_DB_MEMORY", "512MB")                    # DuckDB's limit, below the pod's
 sys.path.insert(0, os.path.join(REPO, "dashboard"))
 sys.path.insert(0, REPO)
 import agol_pg  # noqa: E402
-# Where the site reads its data (kubernetes-config#289 phase 4, D-0181): "postgres", the cluster's database, with the
-# queries of dashboard/queries_pg.py; or "duckdb", the copy the daily job publishes (agol-serve.duckdb), with those of
-# dashboard/queries.py. The two answer the same (tools/pg_compare_site.py); duckdb stays until the copy is retired,
-# so the site can go back to it by this setting alone.
-SITE_DB = os.environ.get("AGOL_SITE_DB", "duckdb").strip().lower()
-if SITE_DB == "postgres":
-    import queries_pg as queries  # noqa: E402
-else:
-    import queries  # noqa: E402
+import queries  # noqa: E402   the views, in Postgres SQL (kubernetes-config#289 phases 4 and 6)
 
 DEV = os.environ.get("AGOL_WEB_ENV") == "development"
 AUTH_DISABLED = os.environ.get("AUTH_DISABLED") == "1"
@@ -191,10 +174,6 @@ async def published(request: Request):
     return page(request, "published")
 
 
-_db = {"mtime": None, "con": None, "local": None}
-_db_lock = threading.Lock()
-
-
 class _PgSession:
     """This thread's Postgres connection, as the views take it (execute), with close() leaving it open for the next
     request on the thread. A broken connection is opened again on the next request."""
@@ -220,31 +199,8 @@ def site_pg():
 
 
 def serving_db():
-    """Where the views read: Postgres (site_pg) or, with AGOL_SITE_DB=duckdb, the DuckDB copy (below)."""
-    return site_pg() if SITE_DB == "postgres" else serving_duckdb()
-
-
-def serving_duckdb():
-    """A cursor on the newest copy of the site's database. Each new copy the daily job publishes is copied to this
-    pod's own disk and opened there, read-only: the shared volume is NFS underneath, where DuckDB's file locks are
-    not to be trusted, and the job can then replace its file at any time. The previous connection closes when its
-    last cursor is done."""
-    path = output_file(SERVE_DB)
-    mtime = os.path.getmtime(path)
-    with _db_lock:
-        if _db["mtime"] != mtime:
-            local = os.path.join(CACHE_DIR, f"agol-serve-{int(mtime * 1000)}.duckdb")
-            if not os.path.exists(local):
-                shutil.copyfile(path, local + ".tmp")
-                os.replace(local + ".tmp", local)
-            old = _db["local"]
-            _db.update(con=duckdb.connect(local, read_only=True, config={"memory_limit": DB_MEMORY}), mtime=mtime, local=local)
-            if old and old != local:
-                try:
-                    os.remove(old)   # Linux removes it once the last cursor on it is closed; Windows keeps it while open
-                except OSError:
-                    pass
-        return _db["con"].cursor()
+    """Where the views read: Postgres, as the site's role (site_pg)."""
+    return site_pg()
 
 
 @app.get("/api/v1/contacts")
@@ -541,4 +497,4 @@ def deps_live(request: Request):
 @app.get("/healthz")
 async def healthz():
     """For the cluster's probes: up, and whether the daily job has published the site's database. No data."""
-    return {"ok": True, "site_db": SITE_DB, "database": SITE_DB == "postgres" or os.path.exists(os.path.join(OUTPUT_DIR, SERVE_DB))}
+    return {"ok": True, "site_db": "postgres"}

@@ -102,8 +102,8 @@ maintainer's workstation only, never from the cluster or the pipeline:
 1. The site's Delete batch page downloads the set file; `delete_ledger.py new-set` records it with its reason and approval.
 2. `delete_ledger.py dry-run` records what would happen, and which path each owner takes. Since phase 5
    (kubernetes-config#289, D-0182) the facts about accounts and items come from the cluster's Postgres, through a
-   `kubectl port-forward` the tool opens itself (`--serve postgres`, the default). `--serve <copy>` still takes a
-   copy of agol-serve.duckdb made by `tools/fetch_site_db.py`.
+   `kubectl port-forward` the tool opens itself (`--serve postgres`, the default). `--serve <file>` takes a DuckDB
+   file holding the same tables, for the tests; the published copy is no longer made (phase 6, D-0184).
 3. **Only after the maintainer's go-ahead in chat for this set and this run:**
    `delete_ledger.py live --set <id> --csv <file> --confirm <id>`. It refuses without today's dry run, without
    facts from today's Entra lookup (the daily run that took it in must have run), or without the set id repeated. It rechecks the Lifeboat for every owner
@@ -267,13 +267,10 @@ image, checking a run) is in the private kubernetes-config repository, folder `1
   it is the first code in plain Postgres SQL. The end state is 1C: every writer in plain
   Postgres SQL, and no DuckDB file. The CI build tests both modules against a throwaway Postgres
   (`.github/workflows/image.yml`, job `test-postgres`) before it builds the image.
-  Phase 4 (D-0181: "1a"): the site's queries are rewritten in plain Postgres SQL, in `dashboard/queries_pg.py`.
+  Phase 4 (D-0181: "1a"): the site's queries are rewritten in plain Postgres SQL, now `dashboard/queries.py`.
   Every name is lower case, and the tables the site works out for itself are in schema `site`
-  (`tools/pg_site_tables.py`, built after each copy). `AGOL_SITE_DB=postgres` on the web deployment switches the
-  site to them; `duckdb` (the default) keeps the published copy, so going back is that one setting.
-  `tools/pg_compare_site.py` asks both modules the same 96 questions and compares the answers. Run it in the web
-  pod, where it reads only. On 8 December 2026 every answer agreed, apart from the third decimal of a few summed
-  GB. **In Postgres, never write a correlated subquery over a large table** (`WHERE run_id = (SELECT MAX(...)
+  (`tools/pg_site_tables.py`, built after each copy). On 8 December 2026 the 96 questions the site asks agreed with
+  the DuckDB queries, apart from the third decimal of a few summed GB. **In Postgres, never write a correlated subquery over a large table** (`WHERE run_id = (SELECT MAX(...)
   WHERE x.as_of = s.as_of)`). DuckDB rewrites it into one pass; Postgres runs it once per row, and over the
   827,000 snapshot rows it never finished (8 December 2026). Join on a grouped subquery instead. Every sort that
   pages also ends with a unique column, so equal values come back in the same order every time.
@@ -289,9 +286,18 @@ image, checking a run) is in the private kubernetes-config repository, folder `1
   A run or set whose rows in the job database are all in the other copy too counts as "not taken in yet", not as a
   difference: the hand-over is behind, not wrong (8 December 2026: a restore recorded after the last hand-over).
   **The sweep and backup pages read the sweep's own rows** (D-0183, "1A"): schema `sweep` together with `public`,
-  newest per item (`queries_pg.both`), so they show where the sweep really is, not where the last daily run left
+  newest per item (`queries.both`), so they show where the sweep really is, not where the last daily run left
   it. Everything that decides a delete still reads `public`, through the hand-over. A restarted sweep starts its pass
   from owner 1 again and skips what it has already checked and is unchanged (about 11 s per 25 owners).
+  Phase 6 (D-0184: "1A, 2A, 3A, 4A, 5A"), in stages. **Done first:** the published DuckDB copy (`agol-serve.duckdb`,
+  `tools/publish_serving_db.py`) is no longer made. The site reads Postgres only, `fetch_site_db.py`,
+  `pg_compare_site.py` and the DuckDB queries are gone, and the sweep's owner order (`--owner-order`) and
+  `classification_audit.py` read `public.dash_account` and `snap_memberstatus` in Postgres. **From 15 December**,
+  after a week of the comparisons agreeing: the hand-over inbox retires; the writers are rewritten to write Postgres
+  directly (1C), a group at a time, each compared before its DuckDB tables stop, and the DuckDB files are deleted at
+  the end; the delete tools write schema `ledger` directly, and `data/lifeboat-check.duckdb` stops being the record.
+  Changes to the sweep's image are deployed after its pass ends, not mid-pass. Before any DuckDB file is deleted,
+  Postgres gets the operator's continuous backups (kubernetes-config#303).
 - The daily job stops unless its AGOL account can only view (`tools/check_read_only.py`). Never widen
   `agol_db.READ_ONLY_PRIVILEGES` to let it run with more.
 - **The Entra lookup** still needs Dan's Microsoft sign-in, so it runs on his workstation **every Monday, before

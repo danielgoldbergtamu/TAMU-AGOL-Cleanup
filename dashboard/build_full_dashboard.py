@@ -3,8 +3,8 @@
   full edition        names people and layer titles; signed-in access only.
   published edition   every person and layer title replaced by its unit and a rank. Refused if it would name anyone.
 
-The data goes into the database (DASH_* tables), from which tools/publish_serving_db.py makes the website's
-read-only copy and the website answers /api/v1/... (web/app.py, dashboard/queries.py). The page itself,
+The data goes into the database (DASH_* tables), which is copied to PostgreSQL after each step (agol_pg_sync), where
+the website answers /api/v1/... (web/app.py, dashboard/queries.py). The page itself,
 full_template.html, holds no data; the website serves it. Each edition's data is also written to AGOL_OUTPUT_DIR
 (default data/, git-ignored) as dashboard_full.json and dashboard_published.json, for checking.
 
@@ -652,7 +652,7 @@ def main():
 
     def write_site_tables(acct, acct_items, names, logins, person_of_multi, counts, group_list, views, scopes_):
         """What the website's API reads, written to the database each run (replacing the last run's) and copied to
-        the site's read-only copy by tools/publish_serving_db.py: every account's page (/api/v1/account/<name>),
+        Postgres, where the site reads them (agol_pg_sync): every account's page (/api/v1/account/<name>),
         every account with its removal group (/api/v1/group/<group>, full edition), and the views the page takes
         whole, as each edition shows them (DASH_ViewData: /api/v1/base, history, people, review), and each
         college, department and degree view (DASH_Scope: /api/v1/scope/<key>)."""

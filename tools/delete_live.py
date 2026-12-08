@@ -9,7 +9,7 @@ It refuses unless:
   - the set is recorded (delete_ledger.py new-set), the file given is that file (same SHA-256), and today's dry run of it
     exists;
   - --confirm repeats the set id;
-  - the site's database (--serve: the cluster's Postgres by default, or a copy of agol-serve.duckdb) holds today's
+  - the site's database (--serve: the cluster's Postgres by default, or a DuckDB file holding the same tables) holds today's
     Entra lookup (rule 6: snapshots go stale).
 
 Then, in order:
@@ -81,7 +81,7 @@ POSTGRES = "postgres"   # --serve's default since phase 5 (D-0182, 2A): the fact
 
 class Facts:
     """What the site's database knows about accounts and items: from the cluster's Postgres (serve_path "postgres",
-    read-only, through tools/ledger_pg.py; D-0182, 2A), or from a copy of agol-serve.duckdb (a path; the tests). The
+    read-only, through tools/ledger_pg.py; D-0182, 2A), or from a DuckDB file holding the same tables (a path; the tests). The
     SQL runs on both: names in lower case, DISTINCT ON, no parameters."""
 
     def __init__(self, serve_path):

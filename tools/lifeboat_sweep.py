@@ -25,7 +25,7 @@ only its own database (--db) and the inbox. Deletes nothing anywhere, except its
 
     python tools/lifeboat_sweep.py --db /work/lifeboat-check.duckdb --inbox /handover \
         --restored-years /config/lifeboat_restored_years.csv
-    python tools/lifeboat_sweep.py ... --owner-order /site/agol-serve.duckdb   owners in removal order first
+    python tools/lifeboat_sweep.py ... --owner-order   owners in removal order first (from Postgres)
     python tools/lifeboat_sweep.py ... --once        one pass, then stop (tests)
 """
 import argparse
@@ -65,20 +65,17 @@ def year_order(restored_csv, first_year, last_year=None):
 OWNER_BATCH = 25   # accounts per check run: one search, and results handed over every batch
 
 
-def owner_order(serve_db, work_dir):
-    """The accounts to check first, in removal order, from the site's database (a copy, opened read-only): not current,
-    owning content, the longest since their last sign-in first, never signed in before all."""
-    import shutil
-    import duckdb
-    copy = os.path.join(work_dir, "owner-order.duckdb")
-    shutil.copyfile(serve_db, copy)   # the job replaces the file while we read: read a copy of our own
-    try:
-        with duckdb.connect(copy, read_only=True) as c:
-            return [u for (u,) in c.execute("""SELECT user FROM DASH_Account
-                WHERE classification <> 'current' AND COALESCE(items, 0) > 0
-                ORDER BY TRY_CAST(last_login AS DATE) ASC NULLS FIRST, lower(user)""").fetchall()]
-    finally:
-        os.remove(copy)
+def owner_order():
+    """The accounts to check first, in removal order, from Postgres (the PG* variables; phase 6 of
+    kubernetes-config#289, D-0184): not current, owning content, the longest since their last sign-in first, never
+    signed in before all."""
+    import psycopg
+    with psycopg.connect("", connect_timeout=10, application_name="agol sweep owner order",
+                         options="-c default_transaction_read_only=on") as c:
+        return [u for (u,) in c.execute("""SELECT "user" FROM public.dash_account
+            WHERE classification <> 'current' AND COALESCE(items, 0) > 0
+            ORDER BY (CASE WHEN last_login ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN CAST(left(last_login, 10) AS date) END)
+                     ASC NULLS FIRST, lower("user")""").fetchall()]
 
 
 def unhanded_runs(db_path):
@@ -161,8 +158,8 @@ def main(argv=None):
     ap.add_argument("--retry-minutes", type=float, default=15, help="wait after a year that failed")
     ap.add_argument("--keep-days", type=int, default=14, help="handed-over files kept in the inbox")
     ap.add_argument("--once", action="store_true", help="one pass, then stop")
-    ap.add_argument("--owner-order", help="the site's database (agol-serve.duckdb): check the accounts not current first, "
-                                          "longest since their last sign-in first")
+    ap.add_argument("--owner-order", action="store_true", help="check the accounts not current first, longest since "
+                                                                "their last sign-in first (read from Postgres)")
     args = ap.parse_args(argv)
     os.makedirs(args.inbox, exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
@@ -179,7 +176,7 @@ def main(argv=None):
         restored = sorted({y for y, _, _ in lifeboat_export.restored_years(args.restored_years)})
         if args.owner_order and restored:
             try:
-                owners = owner_order(args.owner_order, os.path.dirname(os.path.abspath(args.db)))
+                owners = owner_order()
             except Exception:
                 owners = []
                 log(f"owner order: could not be read, years only this pass:\n{traceback.format_exc()}")

@@ -6,8 +6,8 @@ called "no current affiliation"; retired faculty were then added to the current 
 before any removal set is built (2A).
 
 Reads only: an Entra lookup file (TAMU_AGOL_EntraID.py output), the member report it was made from, the reviewed list
-of current groups (agol_db.current_groups) and, for the directory cross-check, a copy of the site's database
-(SNAP_MemberStatus). Writes a folder of CSVs and summary.md under reports/ (git-ignored). The files name people: they
+of current groups (agol_db.current_groups) and, for the directory cross-check, SNAP_MemberStatus in the cluster's Postgres
+(read-only, through tools/ledger_pg.py's kubectl tunnel; kubernetes-config#289 phase 6). Writes a folder of CSVs and summary.md under reports/ (git-ignored). The files name people: they
 stay on the managed machine, never in a repository or an email. Changes nothing anywhere.
 
   1  groups_of_not_current.csv  every Entra group held by members in Entra but not current, with counts: a group
@@ -21,7 +21,7 @@ stay on the managed machine, never in a repository or an email. Changes nothing 
   7  hand_sample.csv            20 random members of each class, for the maintainer to check in the Entra portal
 
     python tools/classification_audit.py --lookup data/entra/AGOL_EntraID_Status_20261207.csv \\
-        --members data/entra/members_20261207.csv --serve <copy of agol-serve.duckdb>
+        --members data/entra/members_20261207.csv
 """
 import argparse
 import datetime
@@ -44,7 +44,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--lookup", required=True)
     ap.add_argument("--members", required=True)
-    ap.add_argument("--serve", help="a copy of the site's database, for the directory cross-check")
+    ap.add_argument("--serve", default="postgres", help="where SNAP_MemberStatus is read for the directory cross-check: "
+                    "postgres (the default: the cluster's, through kubectl), none to skip it, or an older DuckDB copy")
     ap.add_argument("--group-names", help="CSV of id,name to name the groups")
     ap.add_argument("--out", help="folder (default reports/classification-audit_<date-time>)")
     ap.add_argument("--seed", type=int, default=20261207)
@@ -89,14 +90,20 @@ def main(argv=None):
     lines += [f"| {i} | {r['name']} | {r['not_current_members']} | {r['current_members']} |" for i, r in g1.head(15).iterrows()] + [""]
 
     # 2 the directory against Entra (students: the only members the directory capture describes)
-    if args.serve and os.path.exists(args.serve):
-        import duckdb
-        s = duckdb.connect(args.serve, read_only=True)
-        run = s.execute("SELECT run_id FROM SNAP_MemberStatus WHERE COALESCE(dir_classification, '') <> '' "
+    if args.serve != "none":
+        if args.serve == "postgres":
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+            import ledger_pg
+            s, mark = ledger_pg.connect_read("agol classification audit"), "%s"
+        else:
+            import duckdb
+            s, mark = duckdb.connect(args.serve, read_only=True), "?"
+        run = s.execute("SELECT run_id FROM snap_memberstatus WHERE COALESCE(dir_classification, '') <> '' "
                         "ORDER BY run_id DESC LIMIT 1").fetchone()
         if run:
-            d = s.execute("SELECT lower(username) AS key, dir_classification, dir_classification_name, dir_college, dir_major_name "
-                          "FROM SNAP_MemberStatus WHERE run_id = ? AND COALESCE(dir_classification, '') <> ''", [run[0]]).df()
+            cur = s.execute("SELECT lower(username) AS key, dir_classification, dir_classification_name, dir_college, dir_major_name "
+                            f"FROM snap_memberstatus WHERE run_id = {mark} AND COALESCE(dir_classification, '') <> ''", [run[0]])
+            d = pd.DataFrame(cur.fetchall(), columns=[c[0] for c in cur.description])
             j = d.merge(df[["key", "Username", "Name", "Email", "class", "n_groups", "Last Login Date"]], on="key", how="left")
             bad = j[j["class"] != "current"]
             bad.to_csv(os.path.join(out, "directory_vs_entra.csv"), index=False)

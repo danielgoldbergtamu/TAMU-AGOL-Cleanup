@@ -10,7 +10,7 @@ Postgres here:
       cluster's Secret agol-pg-ledger when the tunnel opens and is never written to disk. agol_ledger reads everything
       (pg_read_all_data) and writes only its own schema, "ledger".
   2A  a delete run's facts about accounts and items (delete_live.Facts) are read from Postgres (schemas site and public,
-      the newest copied step), read-only, instead of a downloaded agol-serve.duckdb.
+      the newest copied step), read-only, instead of a downloaded DuckDB copy (no longer made: phase 6, D-0184).
   3A  the ledger file on the workstation (data/lifeboat-check.duckdb) stays the record until phase 6. After every
       command of delete_ledger.py, and at most every PUSH_SECONDS during a live run, its DELETE_* tables are copied
       whole into schema ledger (agol_pg_sync, fingerprinted, so an unchanged table is not copied). The hand-over still
