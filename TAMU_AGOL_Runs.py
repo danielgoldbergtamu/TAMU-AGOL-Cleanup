@@ -67,6 +67,11 @@ class Run:
         os.makedirs(self.dir, exist_ok=True)
         self.details = {}
         self._execute(ensure_runs_table)
+        # a run still "running" in the record, other than this one's own parents, was stopped (one writer at a time):
+        # say so, so its time is read as cut short (Dan, 8 December 2026: "keep track of how long everything takes")
+        self._execute(lambda c: c.execute(
+            "UPDATE RUNS SET status = 'stopped (never finished)' WHERE status = 'running' AND run_id <> ? "
+            "AND NOT starts_with(?, run_id || '.')", [self.run_id, self.run_id]))
         self._execute(lambda c: c.execute("INSERT INTO RUNS (run_id, parent_run_id, kind, started_at, status, machine, os_user, run_dir) "
                     "VALUES (?, ?, ?, ?, 'running', ?, ?, ?)",
                     [self.run_id, self.parent_run_id, self.kind, self.started_at, socket.gethostname(), getpass.getuser(), self.dir]))
@@ -80,6 +85,19 @@ class Run:
 
     def path(self, filename):
         return os.path.join(self.dir, filename)
+
+    def step_time(self, step, started_at, finished_at, exit_code):
+        """One step of this run and how long it took (RUN_Steps), for the write-up of the process."""
+        def work(c):
+            c.execute("CREATE TABLE IF NOT EXISTS RUN_Steps (run_id VARCHAR, step VARCHAR, started_at TIMESTAMP, finished_at TIMESTAMP, "
+                      "seconds DOUBLE, exit_code INTEGER, code_version VARCHAR)")
+            c.execute("INSERT INTO RUN_Steps VALUES (?, ?, ?, ?, ?, ?, ?)",
+                      [self.run_id, step, started_at, finished_at, round((finished_at - started_at).total_seconds(), 1), exit_code,
+                       os.environ.get("AGOL_CODE_VERSION", "")])
+        try:
+            self._execute(work)
+        except Exception as e:   # a timing that cannot be written never stops the run
+            print(f"(step time for {step} not recorded: {e})")
 
     def note(self, **values):
         self.details.update({k: (str(v) if not isinstance(v, (int, float, str, bool, type(None), list, dict)) else v)

@@ -87,9 +87,10 @@ def session():
 
 
 def read_one(row, catalog, by_url):
-    """(item id, type, modified, status, [(depends_on, via)]) for one catalog row."""
+    """(item id, type, modified, status, [(depends_on, via)], seconds) for one catalog row. seconds: how long its
+    requests took, kept for the write-up of the process (Dan, 8 December 2026: "keep track of how long everything takes")."""
     iid, typ, modified = row
-    links, status = [], "ok"
+    links, status, t0 = [], "ok", time.perf_counter()
     try:
         gis = session()
         base, token = gis._portal.resturl, gis._con.token
@@ -120,7 +121,7 @@ def read_one(row, catalog, by_url):
                           if x.get("id") and x["id"] != iid and x["id"] not in seen]
     except Exception as e:
         status = f"error: {type(e).__name__}: {str(e)[:150]}"
-    return iid, typ, modified, status, links
+    return iid, typ, modified, status, links, round(time.perf_counter() - t0, 3)
 
 
 def stop_time(now, max_minutes=0, stop_before=None, tz="America/Chicago"):
@@ -177,14 +178,36 @@ def main(argv=None):
 
     con.execute("CREATE TABLE IF NOT EXISTS AGOL_ItemDepsRuns (started TIMESTAMP, finished TIMESTAMP, read INTEGER, errors INTEGER, "
                 "links INTEGER, todo INTEGER, mapped INTEGER, eligible INTEGER, max_minutes DOUBLE, at_once INTEGER)")
+    # timings for the write-up (Dan, 8 December 2026): each run is recorded from its start and updated every 200 items,
+    # so a run that is stopped keeps its record; each item's seconds are in AGOL_ItemDepsRead.seconds
+    for col, typ in (("run_id", "VARCHAR"), ("status", "VARCHAR"), ("last_word", "TIMESTAMP"), ("code_version", "VARCHAR"),
+                     ("item_seconds", "DOUBLE")):
+        con.execute(f"ALTER TABLE AGOL_ItemDepsRuns ADD COLUMN IF NOT EXISTS {col} {typ}")
+    con.execute("ALTER TABLE AGOL_ItemDepsRead ADD COLUMN IF NOT EXISTS seconds DOUBLE")
+    # a run still "running" in the record is one that was stopped: one writer at a time, so it is not this one
+    con.execute("UPDATE AGOL_ItemDepsRuns SET status = 'stopped (no word after ' || strftime(last_word, '%Y-%m-%d %H:%M') || ')' "
+                "WHERE status = 'running'")
     mapped0 = con.execute("SELECT COUNT(*) FROM AGOL_ItemDepsRead WHERE status NOT LIKE 'error%'").fetchone()[0]
     started = datetime.datetime.now()
+    run_id = os.environ.get("AGOL_RUN_ID") or started.strftime("%Y%m%d-%H%M%S-dependencies")
+    con.execute("INSERT INTO AGOL_ItemDepsRuns (started, read, errors, links, todo, mapped, eligible, max_minutes, at_once, run_id, "
+                "status, last_word, code_version, item_seconds) VALUES (?, 0, 0, 0, ?, ?, ?, ?, ?, ?, 'running', ?, ?, 0)",
+                [started, len(todo), mapped0, eligible, args.max_minutes, AT_ONCE, run_id, started, os.environ.get("AGOL_CODE_VERSION", "")])
+
+    def record(status="running", finished=None):
+        con.execute("UPDATE AGOL_ItemDepsRuns SET read = ?, errors = ?, links = ?, last_word = ?, status = ?, finished = ?, "
+                    "item_seconds = ?, mapped = ? WHERE run_id = ? AND started = ?",
+                    [n, errors, total_links, datetime.datetime.now(), status, finished, round(item_seconds, 1),
+                     mapped0 + n - errors if finished is None else have_now(), run_id, started])
+
+    def have_now():
+        return con.execute("SELECT COUNT(*) FROM AGOL_ItemDepsRead WHERE status NOT LIKE 'error%'").fetchone()[0]
     t0 = time.time()
     stop_at, why_stop = stop_time(t0, args.max_minutes, args.stop_before)
     base = {"started": started.astimezone().isoformat(timespec="seconds"), "todo": len(todo), "eligible": eligible,
             "max_minutes": args.max_minutes, "at_once": AT_ONCE}
     live(state="running", read=0, errors=0, links=0, mapped=mapped0, **base)
-    batch, n, errors, total_links = [], 0, 0, 0
+    batch, n, errors, total_links, item_seconds = [], 0, 0, 0, 0.0
     # what this run has read so far, by item type and by kind of link: the site adds them to the published figures while
     # the run goes (Dan, 8 December 2026: "Why are none of the columns in the table being populated?")
     by_type, by_via = {}, {}
@@ -196,12 +219,12 @@ def main(argv=None):
         ids = [r[0] for r in results]
         con.execute("DELETE FROM AGOL_ItemDeps WHERE item_id IN (SELECT UNNEST(?))", [ids])
         con.execute("DELETE FROM AGOL_ItemDepsRead WHERE item_id IN (SELECT UNNEST(?))", [ids])
-        deps = [(i, d, via, now) for i, _, _, s, links in results for d, via in links]
+        deps = [(i, d, via, now) for i, _, _, s, links, _ in results for d, via in links]
         if deps:
             db.write(con, "AGOL_ItemDeps", pd.DataFrame(deps, columns=["item_id", "depends_on", "via", "read_at"]), mode="append")
-        db.write(con, "AGOL_ItemDepsRead", pd.DataFrame([(i, t, m, now, s, len(links)) for i, t, m, s, links in results],
-                 columns=["item_id", "item_type", "modified", "read_at", "status", "links"]), mode="append",
-                 types={"modified": "TIMESTAMP", "read_at": "TIMESTAMP"})
+        db.write(con, "AGOL_ItemDepsRead", pd.DataFrame([(i, t, m, now, s, len(links), sec) for i, t, m, s, links, sec in results],
+                 columns=["item_id", "item_type", "modified", "read_at", "status", "links", "seconds"]), mode="append",
+                 types={"modified": "TIMESTAMP", "read_at": "TIMESTAMP", "seconds": "DOUBLE"})
 
     with ThreadPoolExecutor(max_workers=AT_ONCE, thread_name_prefix="deps") as pool:
         it = iter(todo)
@@ -225,6 +248,7 @@ def main(argv=None):
                 n += 1
                 errors += r[3].startswith("error")
                 total_links += len(r[4])
+                item_seconds += r[5]
                 c = by_type.setdefault(r[1], [0, 0, 0, 0])   # read, errors, links, too large: this run, for the site
                 c[0] += 1
                 c[1] += r[3].startswith("error")
@@ -235,13 +259,13 @@ def main(argv=None):
             if len(batch) >= 200:
                 save(batch)
                 batch = []
+                record()
                 print(f"  {n} of {len(todo)} read ({errors} errors, {total_links} links), {(time.time() - t0) / 60:.1f} min", flush=True)
                 live(state="running", read=n, errors=errors, links=total_links, mapped=mapped0 + n - errors, by_type=by_type,
                      by_via=by_via, **base)
     save(batch)
     have = con.execute("SELECT COUNT(*) FROM AGOL_ItemDepsRead WHERE status NOT LIKE 'error%'").fetchone()[0]
-    con.execute("INSERT INTO AGOL_ItemDepsRuns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [started, datetime.datetime.now(), n, errors, total_links, len(todo), have, eligible, args.max_minutes, AT_ONCE])
+    record("finished" if n >= len(todo) else f"paused ({why_stop})", datetime.datetime.now())
     live(state="finished" if n >= len(todo) else f"paused ({why_stop})", read=n, errors=errors, links=total_links, mapped=have, by_type=by_type, by_via=by_via,
          finished=datetime.datetime.now().astimezone().isoformat(timespec="seconds"), **base)
     print(f"read {n} items this time ({errors} errors, {total_links} links) in {(time.time() - t0) / 60:.1f} min; "

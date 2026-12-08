@@ -60,6 +60,7 @@ def step(name, args, run, show=False):
     its output as it comes, so the job's log (and 18-item-dependencies.ps1 following it) shows the progress (Dan,
     8 December 2026: "report results to the screen/prompt in addition to writing them to the output file")."""
     log_path = run.path(f"{name}.log")
+    step_started = datetime.datetime.now()
     print(f"[{datetime.datetime.now():%H:%M:%S}] {name}: {' '.join(os.path.basename(a) if i == 0 else a for i, a in enumerate(args))}", flush=True)
     with open(log_path, "w", encoding="utf-8") as log:
         if show:
@@ -72,6 +73,8 @@ def step(name, args, run, show=False):
             result = subprocess.CompletedProcess(args, proc.wait())
         else:
             result = subprocess.run([sys.executable, "-u", *args], cwd=SCRIPT_DIR, stdout=log, stderr=subprocess.STDOUT)
+    if hasattr(run, "step_time"):
+        run.step_time(name, step_started, datetime.datetime.now(), result.returncode)
     if result.returncode != 0:
         tail = open(log_path, encoding="utf-8", errors="replace").read()[-1500:]
         raise RuntimeError(f"step '{name}' failed (exit {result.returncode}); see {log_path}\n{tail}")

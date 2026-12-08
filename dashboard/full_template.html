@@ -1414,7 +1414,9 @@ async function depsView() {
   const X = DEPS_X = await apiData("dependencies");
   if (!X) { $("#dp-tiles").innerHTML = '<p class="note">The item dependencies could not be loaded.</p>'; return; }
   depsLive();   // also draws the tiles, the type table and the link kinds, live
-  table("#dp-runs", [{ h: "Started", k: "started" }, { h: "Finished", k: "finished" }, { h: "Read", n: 1, f: r => n(r.read) }, { h: "Of", n: 1, f: r => n(r.todo) },
+  table("#dp-runs", [{ h: "Started", k: "started" }, { h: "Finished", k: "finished" }, { h: "How it ended", f: r => esc(r.status || "") },
+    { h: "Minutes", n: 1, f: r => r.minutes == null ? "" : n(r.minutes) }, { h: "Per minute", n: 1, f: r => r.per_minute == null ? "" : n(r.per_minute) },
+    { h: "Read", n: 1, f: r => n(r.read) }, { h: "Of", n: 1, f: r => n(r.todo) },
     { h: "Errors", n: 1, f: r => n(r.errors) }, { h: "Links", n: 1, f: r => n(r.links) }, { h: "Read after", n: 1, f: r => `${n(r.mapped)} of ${n(r.eligible)}` },
     { h: "At once", n: 1, f: r => n(r.at_once) }], X.runs || []);
   table("#dp-errors", [{ h: "Item", f: r => `<a href="#bk:${esc(r.item_id)}">${esc(r.title || r.item_id)}</a>` }, { h: "Type", k: "item_type" },

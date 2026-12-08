@@ -542,6 +542,25 @@ def compare(a, l, a_groups, lb_group, lb_by_key, lb_items, lb_user, ours):
     return t, d, w
 
 
+# LIFEBOAT_Runs: what each run was given and how it ended, for the write-up of the process (Dan, 8 December 2026: "We
+# need to keep track of how long everything takes to run for the paper, especially the dependency graph and the backup
+# checks"). Each item's own seconds are in LIFEBOAT_Check.seconds; each step's in LIFEBOAT_Runs.timing.
+RUNS_TYPES = {"batch": "VARCHAR", "queue_size": "INTEGER", "at_once": "INTEGER", "workers": "INTEGER", "code_version": "VARCHAR",
+              "outcome": "VARCHAR", "passed": "INTEGER", "carried_forward": "INTEGER"}
+
+
+def runs_columns(con):
+    """Older databases lack the newer LIFEBOAT_Runs columns (batch and queue_size: 7 December 2026; the rest: 8 December)."""
+    if db.exists(con, "LIFEBOAT_Runs"):
+        for col in ("batch", "queue_size", "at_once", "workers", "code_version", "outcome"):
+            con.execute(f"ALTER TABLE LIFEBOAT_Runs ADD COLUMN IF NOT EXISTS {col} {RUNS_TYPES[col]}")
+
+
+def run_facts(args, outcome):
+    return {"at_once": AGOL_AT_ONCE, "workers": args.workers, "code_version": os.environ.get("AGOL_CODE_VERSION", ""),
+            "outcome": outcome}
+
+
 def main(argv=None):
     """Checks the years asked for; returns (run id, items checked this time, items in those years)."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -906,6 +925,15 @@ def main(argv=None):
                         for k in TESTS + ["passed"]:
                             frame[k] = frame[k].astype("object")
                         db.write(con, "LIFEBOAT_Check", frame, mode="append", types=types)
+                        # the run's own record too, so its time is not lost (Dan, 8 December 2026: "keep track of how
+                        # long everything takes to run for the paper")
+                        runs_columns(con)
+                        db.write(con, "LIFEBOAT_Runs", pd.DataFrame([{
+                            "run_id": run_id, "at": now, "from_year": args.from_year, "to_year": args.to_year, "batch": args.batch,
+                            "queue_size": args.queue_size, "items": len(agol_items), "passed": None, "checked": n,
+                            "carried_forward": None, "check_version": CHECK_VERSION, "seconds": round(time.perf_counter() - started, 1),
+                            "timing": json.dumps({k: round(v, 1) for k, v in T.s.most_common()}),
+                            **run_facts(args, f"stalled after {n} of {len(agol_items)}")}]), mode="append", types=RUNS_TYPES)
                         con.close()
                     print(f"  recorded as not finished, skipped until they change: {', '.join(x[0].id + ' (' + str(x[0].type) + ')' for x in stuck)}", flush=True)
                 except Exception as e:
@@ -989,14 +1017,12 @@ def main(argv=None):
                                                    "members": json.dumps((g or {}).get("members"))} for gid, g in a_groups.items()]), mode="append")
     total = time.perf_counter() - started
     timing = {k: round(v, 1) for k, v in T.s.most_common()}
-    if db.exists(con, "LIFEBOAT_Runs"):   # added 7 December 2026 (the site's sweep page): older databases lack them
-        con.execute("ALTER TABLE LIFEBOAT_Runs ADD COLUMN IF NOT EXISTS batch VARCHAR")
-        con.execute("ALTER TABLE LIFEBOAT_Runs ADD COLUMN IF NOT EXISTS queue_size INTEGER")
+    runs_columns(con)
     db.write(con, "LIFEBOAT_Runs", pd.DataFrame([{"run_id": run_id, "at": now, "from_year": args.from_year, "to_year": args.to_year,
                                                   "batch": args.batch, "queue_size": args.queue_size,
                                                   "items": len(agol_items), "passed": passed, "checked": checked, "carried_forward": reused,
-                                                  "check_version": CHECK_VERSION, "seconds": round(total, 1), "timing": json.dumps(timing)}]), mode="append",
-             types={"batch": "VARCHAR", "queue_size": "INTEGER"})
+                                                  "check_version": CHECK_VERSION, "seconds": round(total, 1), "timing": json.dumps(timing),
+                                                  **run_facts(args, "finished")}]), mode="append", types=RUNS_TYPES)
     latest = con.execute(f"SELECT item_id, backup_year, {', '.join(db.q(k) for k in TESTS)} FROM LIFEBOAT_Check "
                          "QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1").df()
     latest = latest[latest["backup_year"].between(args.from_year, args.to_year)]

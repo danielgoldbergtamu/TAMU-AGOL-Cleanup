@@ -906,7 +906,15 @@ def dependencies(con, named):
     via = rows(con, "SELECT via, COUNT(*) AS links, COUNT(DISTINCT item_id) AS items FROM AGOL_ItemDeps GROUP BY 1 ORDER BY 2 DESC")         if has(con, "AGOL_ItemDeps") else []
     runs = rows(con, "SELECT * FROM AGOL_ItemDepsRuns ORDER BY started DESC LIMIT 30") if has(con, "AGOL_ItemDepsRuns") else []
     for r_ in runs:
-        r_["started"], r_["finished"] = str(r_["started"])[:16], str(r_["finished"])[:16]
+        # how long it ran and how fast, for the write-up (Dan, 8 December 2026: "keep track of how long everything takes")
+        end = r_.get("finished") or r_.get("last_word")
+        mins = (end - r_["started"]).total_seconds() / 60 if end and r_.get("started") else None
+        r_["minutes"] = round(mins, 1) if mins is not None else None
+        r_["per_minute"] = round(r_["read"] / mins) if mins and r_.get("read") else None
+        r_["status"] = r_.get("status") or ("finished" if r_.get("finished") else "")
+        r_["started"], r_["finished"] = str(r_["started"])[:16], str(r_["finished"] or "")[:16]
+        for k in ("last_word",):
+            r_[k] = str(r_.get(k) or "")[:16]
     errors = rows(con, """SELECT r.item_id, r.item_type, r.status, CAST(r.read_at AS VARCHAR) AS read_at, i.title, i.owner
         FROM AGOL_ItemDepsRead r LEFT JOIN DASH_Item i USING (item_id) WHERE r.status LIKE 'error%' ORDER BY r.read_at DESC LIMIT 200""")         if have_item else []
     return {"edition": "full", "by_type": by_type, "via": via, "runs": runs, "errors": errors, "started": True}

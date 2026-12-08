@@ -283,6 +283,23 @@ his words verbatim, why, evidence (issue, PR, commit), supersedes, and whether i
 about this process; another session reads the register through private `PROCESS_RECORD.md` (Dan, 8 December 2026,
 kubernetes-config#286, 6A). A decision recorded only in chat or an issue is lost to the paper.
 
+## Timings are kept, for the paper
+
+Dan, 8 December 2026: *"We need to keep track of how long everything takes to run for the paper, especially the
+dependency graph and the backup checks."* Every long-running part records its time in the job database, so the
+write-up can report durations, rates and the concurrency they ran at:
+
+- **Runs:** `RUNS` (start, end, status; a run left "running" by a stop is marked "stopped (never finished)" by the
+  next one) and `RUN_Steps` (each pipeline step: start, end, seconds, exit code, code version).
+- **Item dependencies:** `AGOL_ItemDepsRuns` (written from the start and every 200 items: a stopped run keeps its
+  record, marked "stopped (no word after ...)"; status, items read, summed item seconds, at once, code version) and
+  `AGOL_ItemDepsRead.seconds` (each item).
+- **Backup checks:** `LIFEBOAT_Runs` (seconds, per-step `timing`, at once, workers, code version, outcome, including
+  "stalled after N of M") and `LIFEBOAT_Check.seconds` (each item).
+
+A new long-running part records the same: when it started and ended, how it ended, how much it did, and at what
+concurrency. Never drop or rewrite these rows.
+
 ## No geography words for things that are not geography
 
 Dan, 8 December 2026: *"We must not use geography related words for things that are not about geography."* This
