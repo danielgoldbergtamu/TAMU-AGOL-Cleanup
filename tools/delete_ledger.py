@@ -308,7 +308,10 @@ def live(args):
 def restore(args):
     """Restores an item this ledger deleted, from the Lifeboat, and checks it (kubernetes-config#241)."""
     import delete_restore
-    delete_restore.restore(args.set, args.item, args.db, args.confirm, to=args.to)
+    if args.all:
+        delete_restore.restore_set(args.set, args.db, args.confirm, to=args.to)
+    else:
+        delete_restore.restore(args.set, args.item, args.db, args.confirm, to=args.to)
 
 
 def give_back(args):
@@ -392,7 +395,9 @@ def main(argv=None):
     u_.add_argument("--confirm", required=True, help="the set id again")
     r_ = sub.add_parser("restore", help="copy an item this ledger deleted back from the Lifeboat to ArcGIS Online, and check it")
     r_.add_argument("--set", required=True)
-    r_.add_argument("--item", required=True, help="the deleted item's id")
+    which = r_.add_mutually_exclusive_group(required=True)
+    which.add_argument("--item", help="the deleted item's id")
+    which.add_argument("--all", action="store_true", help="every item the set deleted that is not restored yet")
     r_.add_argument("--confirm", required=True, help="the set id again")
     r_.add_argument("--to", default="auto",
                     help="owner: the owner's account; me: your account, in a folder named for the owner; user:<account>: "

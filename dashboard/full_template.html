@@ -481,6 +481,11 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="card"><h3>Sets</h3><div class="tw" id="rd-sets"></div></div>
   <div class="card" id="rd-detail" hidden><h3 id="rd-h"></h3><p class="note" id="rd-about"></p>
     <h4>What happened to each</h4><p class="note small">Every target of the set: the newest outcome of each step. A restored copy is a new item; the deleted one stays deleted.</p>
+    <div id="rd-restore" hidden><h4>Restore commands</h4>
+      <p class="note small">For the maintainer's workstation (PowerShell). A restore copies the item back from the Lifeboat and checks it; the delete itself stays recorded.</p>
+      <div class="selbar"><label>Restore to <select id="rd-to"><option value="owner">owner: back to the owner's account</option><option value="me">me: my account, in a folder named for the owner</option><option value="user">user: another account (a supervisor), in a folder named for the owner</option></select></label>
+        <input id="rd-user" placeholder="account, e.g. someone_tamu" hidden></div>
+      <p><b>Whole set</b> (<span id="rd-left"></span>) <button type="button" id="rd-copy-all">Copy</button></p><pre class="small" id="rd-cmd-all" style="white-space:pre-wrap"></pre></div>
     <div class="tw" id="rd-targets"></div>
     <h4>Each run in full</h4>
     <div class="selbar"><label>Run <select id="rd-run"></select></label><button type="button" id="rd-csv">Download CSV of this run</button><a class="pill fbtn" id="rd-evidence" href="#">Download the set's evidence (CSV)</a></div>
@@ -1165,6 +1170,8 @@ async function removedView() {
     const step = (t, ph, word) => { const a = t.steps[ph]; if (!a) return muted(word || "not run");
       return `<b>${esc(ph === "dry-run" ? a.action : (a.result || a.action))}</b> <span class="muted small">${esc(a.at)}</span>${a.message ? `<br><span class="small">${esc(a.message)}</span>` : ""}`; };
     const rs = (X.restores || {})[set] || {};
+    const canRestore = Object.values(per).filter(t => t.a.target_kind === "item" && t.steps.live?.result === "deleted"
+      && !(rs[t.a.target_id] || []).some(r => r.passed)).map(t => t.a.target_id);
     const restored = t => { const list = rs[t.a.target_id] || [];
       if (!list.length) return t.steps.restore ? step(t, "restore") : muted("not restored");
       return list.map(r => `${r.passed ? '<span class="bk-ok">restored</span>' : '<b class="bk-bad">restore failed its checks</b>'} ${esc(r.restored_at)}`
@@ -1177,7 +1184,21 @@ async function removedView() {
       { h: "Restored", w: 1, f: restored }, { h: "Checks", w: 1, f: t => t.steps["restore-check"] || t.steps["works-check"]
           ? [["restore-check", "copy"], ["works-check", "works"]].filter(([p]) => t.steps[p]).map(([p, w]) => `${w}: <b>${esc(t.steps[p].result)}</b>${t.steps[p].message ? `<br><span class="small">${esc(t.steps[p].message)}</span>` : ""}`).join("<br>")
           : muted("none") },
-      { h: "Given back", w: 1, f: t => t.steps["give-back"] ? step(t, "give-back") : muted("no") }], Object.values(per));
+      { h: "Given back", w: 1, f: t => t.steps["give-back"] ? step(t, "give-back") : muted("no") },
+      ...(canRestore.length ? [{ h: "Restore", f: t => canRestore.includes(t.a.target_id) ? `<button type="button" class="pill fbtn" data-restore="${esc(t.a.target_id)}">Copy command</button>` : "" }] : [])],
+      Object.values(per));
+    // copyable restore commands (Dan, 7 December 2026: "for the whole batch and per individual file ... The only options
+    // should be where it should go - owner, me, or user"); for items deleted and not yet restored with a passed check
+    $("#rd-restore").hidden = !canRestore.length;
+    const toArg = () => $("#rd-to").value === "user" ? `user:${$("#rd-user").value.trim() || "ACCOUNT"}` : $("#rd-to").value;
+    const cmd = which => `cd "C:\\TAMU\\TAMU-AGOL-Cleanup-duckdb"; & "$env:LOCALAPPDATA\\ESRI\\conda\\envs\\arcgispro-py3-clone-1\\python.exe" tools\\delete_ledger.py restore --set ${set} ${which} --confirm ${set} --to ${toArg()}`;
+    const copy = (text, btn) => navigator.clipboard.writeText(text).then(() => { const w = btn.textContent; btn.textContent = "Copied"; setTimeout(() => btn.textContent = w, 1500); });
+    const redraw = () => { $("#rd-user").hidden = $("#rd-to").value !== "user"; $("#rd-cmd-all").textContent = cmd("--all");
+      $("#rd-left").textContent = `${n(canRestore.length)} item${canRestore.length === 1 ? "" : "s"} not restored yet`; };
+    $("#rd-to").onchange = $("#rd-user").oninput = redraw; redraw();
+    $("#rd-copy-all").onclick = e => { if ($("#rd-to").value === "user" && !$("#rd-user").value.trim()) return alert("Type the account first."); copy(cmd("--all"), e.target); };
+    $("#rd-targets").onclick = e => { const id = e.target?.dataset?.restore; if (!id) return;
+      if ($("#rd-to").value === "user" && !$("#rd-user").value.trim()) return alert("Type the account first."); copy(cmd(`--item ${id}`), e.target); };
     $("#rd-run").innerHTML = s.runs.map(r => `<option value="${esc(r.run_id)}">${esc(r.phase)} ${esc(r.at)}</option>`).join("");
     const draw = () => {
       const rows = acts.filter(a => a.run_id === $("#rd-run").value);

@@ -103,6 +103,12 @@ chosen at run time** (Dan, 7 December 2026), with `--to`:
   wants it"), in a folder named for the owner. Refused if that account does not exist.
 - `auto` (the default): `owner` if the account still exists, otherwise `me`.
 
+`restore --all` instead of `--item <id>` restores every item of the set that is deleted and has no restored copy that
+passed its check. It signs in once, and an item that is refused (for example its owner is gone and `--to owner`) is
+reported, then the next one goes on. On the site, Removals done → a set → "Restore commands" builds both commands, for
+the whole set and for each item, with the destination picked there (owner, me or user:<account>). Dan asked for this on
+7 December 2026: "This will make it really easy and fast to do a restore if needed."
+
 The restore-check's "owner" test checks the account and the folder. `delete_ledger.py give-back --set <id> --item
 <deleted id> --confirm <id> [--to ...]` moves a copy an earlier restore left behind to the same place. It changes
 ArcGIS Online, so it needs the maintainer's go-ahead in chat. The restore also checks that the copy works as it did before the delete

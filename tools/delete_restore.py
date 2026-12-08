@@ -54,10 +54,15 @@ class Portals:
         return self.lb.content.get(iid)
 
     def me(self):
-        return self.agol.users.me.username
+        if not hasattr(self, "_me"):   # asked once, not once per item of a whole-set restore
+            self._me = self.agol.users.me.username
+        return self._me
 
     def user_exists(self, name):
-        return self.agol.users.get(name) is not None
+        known = self.__dict__.setdefault("_exists", {})
+        if name not in known:
+            known[name] = self.agol.users.get(name) is not None
+        return known[name]
 
     def clone(self, lb_item, owner, folder=None):
         new = self.agol.content.clone_items([lb_item], owner=owner, copy_data=True)
@@ -211,6 +216,45 @@ def destination(portals, owner, to):
         return owner, None, f"{owner}'s content"
     me = portals.me()
     return me, owner, f"{me}'s folder {owner}" + ("" if exists else f" ({owner} has no account)")
+
+
+def deleted_items(con, set_id):
+    """The items a set's live runs deleted that have no restored copy whose check passed, oldest delete first."""
+    con.execute(RESTORE_SCHEMA)
+    return [r[0] for r in con.execute("""SELECT target_id FROM DELETE_Action WHERE set_id = ? AND phase = 'live' AND result = 'deleted'
+        AND target_id NOT IN (SELECT item_id FROM DELETE_Restore WHERE set_id = ? AND passed)
+        GROUP BY target_id ORDER BY MIN(acted_at), target_id""", [set_id, set_id]).fetchall()]
+
+
+def restore_set(set_id, ledger_db, confirm, portals=None, now=None, out_dir=None, to="auto"):
+    """Restores every item the set deleted that is not restored yet (Dan, 7 December 2026: one command for the whole set,
+    copied from the site). One sign-in for all; an item that is refused (its owner gone with --to owner, back in
+    ArcGIS Online already) is reported and the next one goes on. Returns {item: "restored" | "check failed" | refusal}."""
+    check_to(to)
+    import delete_live
+    from delete_ledger import connect
+    if confirm != set_id:
+        delete_live.refuse(f"--confirm must repeat the set id ({set_id}).")
+    with connect(ledger_db) as con:
+        items = deleted_items(con, set_id)
+    if not items:
+        delete_live.refuse(f"set {set_id} has no deleted item left to restore.")
+    if portals is None:
+        import lifeboat_check
+        portals = Portals(db.agol_gis(personal=True), lifeboat_check.lifeboat_gis())
+    outcome = {}
+    for i, iid in enumerate(items, 1):
+        print(f"[{i}/{len(items)}] {iid}", flush=True)
+        try:
+            rows_ = restore(set_id, iid, ledger_db, confirm, portals=portals, now=now, out_dir=out_dir, to=to)
+            chk = [r for r in rows_ if r.get("phase") == "restore-check"]
+            outcome[iid] = "restored" if chk and chk[-1]["result"] == "passed" else "check failed"
+        except SystemExit as e:
+            outcome[iid] = str(e)
+        print(f"    {outcome[iid]}", flush=True)
+    good = sum(v == "restored" for v in outcome.values())
+    print(f"set {set_id}: {good} of {len(items)} restored and checked")
+    return outcome
 
 
 def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir=None, to="auto"):

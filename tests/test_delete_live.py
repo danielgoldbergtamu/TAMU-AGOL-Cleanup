@@ -428,6 +428,19 @@ def main():
             raise AssertionError("not refused")
         except SystemExit as e:
             assert msg in str(e), e
+    # --all (Dan, 7 December 2026): the whole set; own1 is restored already, so nothing is left
+    try:
+        delete_restore.restore_set(sid_own, ledger, sid_own, portals=P(), now=NOW, out_dir=tmp)
+        raise AssertionError("not refused")
+    except SystemExit as e:
+        assert "no deleted item left" in str(e), e
+    c = duckdb.connect(ledger)
+    c.execute("DELETE FROM DELETE_Restore WHERE passed")
+    c.close()
+    out = delete_restore.restore_set(sid_own, ledger, sid_own, portals=P(owner_exists=False), now=NOW, out_dir=tmp, to="owner")
+    assert out == {"own1": "REFUSED: boss no longer has an account; use --to me or --to user:<account>. Nothing was changed."}, out
+    out = delete_restore.restore_set(sid_own, ledger, sid_own, portals=P(), now=NOW, out_dir=tmp, to="user:chief_tamu")
+    assert out == {"own1": "restored"}, out
     print("delete_live: all tests passed")
 
 
