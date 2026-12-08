@@ -39,6 +39,21 @@ def main():
     c.beat(state="checking", done=2)
     b = json.load(open(path, encoding="utf-8"))
     assert b["done"] == 1 and b["running"][0]["seconds"] == 90, b
+    # an installer's "definition" is the installer: never downloaded (8 December 2026, 74 MB, 1,025 s)
+    assert "Native Application Installer" in c.BINARY_TYPES and c.DEFINITION_MAX_BYTES == 20 * 1024 * 1024
+
+    class Fake:
+        id, owner, created, modified, typeKeywords, url, protected, content_status = "x" * 32, "o", 0, 0, [], None, False, ""
+        def __init__(self, typ, size):
+            self.type, self.size, self.got = typ, size, False
+        def get_data(self, try_json=True):
+            self.got = True
+            return {}
+    c.sharing_of = lambda item: ("private", [])
+    for typ, size, read in [("Native Application Installer", 1000, False), ("Web Map", 50_000_000, False), ("Web Map", 5000, True)]:
+        f = Fake(typ, size)
+        c.item_facts(f)
+        assert f.got is read, (typ, size)
     print("lifeboat budget: all tests passed")
 
 

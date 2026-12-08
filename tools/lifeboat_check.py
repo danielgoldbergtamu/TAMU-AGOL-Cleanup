@@ -94,6 +94,15 @@ FILE_TYPES = {"PDF", "Shapefile", "File Geodatabase", "CSV", "Microsoft Excel", 
               "Tile Package", "Vector Tile Package", "Scene Package", "Code Attachment", "Report Template",
               "Project Package", "Geoprocessing Package", "Locator Package", "Desktop Application", "ZIP", "Visio Document"}
 FIELD_USE = ("Survey123", "Collector", "FieldMaps", "Field Maps", "QuickCapture", "Workforce", "Form")
+# Items whose data is a file, not a JSON definition, beyond FILE_TYPES: reading their "definition" downloads the file
+# (8 December 2026: a 74 MB Native Application Installer took 1,025 s, and is the likely cause of the sweep's hangs on
+# owners 451-475). And no definition is read past DEFINITION_MAX_BYTES (the item's listed size), whatever its type.
+BINARY_TYPES = {"Native Application Installer", "Native Application", "Native Application Template", "Map Document", "Map Template",
+                "Desktop Application Template", "Windows Mobile Package", "Explorer Map", "Explorer Layer", "Published Map",
+                "ArcPad Package", "Workflow Manager Package", "Pro Map", "Layout", "Image Collection", "Raster function template",
+                "Deep Learning Package", "Insights Workbook Package", "Geoprocessing Sample", "Basemap Package", "SQLite Geodatabase",
+                "AppBuilder Extension", "Operations Dashboard Add In", "Add In", "Mobile Application", "Mobile Scene Package"}
+DEFINITION_MAX_BYTES = 20 * 1024 * 1024
 AGOL_HOST = re.compile(r"https?://[^/\s\"']*arcgis\.com/[^\s\"']*", re.I)
 ITEM_ID = re.compile(r"\b[0-9a-f]{32}\b")
 SAMPLE = 5   # features compared per layer
@@ -387,7 +396,8 @@ def item_facts(item):
          "content_status": (rec.get("contentStatus") if rec else getattr(item, "content_status", "")) or ""}
     f["access"], f["groups"] = T("sharing", sharing_of, item)
     data = None
-    if item.type not in FILE_TYPES:   # a file item's data is the file itself, downloaded (took most of the time)
+    if item.type not in FILE_TYPES and item.type not in BINARY_TYPES and (f["size"] or 0) <= DEFINITION_MAX_BYTES:
+        # a file item's data is the file itself, downloaded (took most of the time); see BINARY_TYPES
         try:
             data = T("definitions", item.get_data, try_json=True)
         except Exception:
