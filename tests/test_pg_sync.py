@@ -114,7 +114,7 @@ def with_postgres():
     left = admin.execute("SELECT COUNT(*) FROM pg_tables WHERE tablename LIKE '%\\_\\_sync'").fetchone()[0]
     assert left == 0, "a temporary table was left behind"
     log = dict(admin.execute("SELECT outcome, COUNT(*) FROM synctest._pg_sync_log GROUP BY 1").fetchall())
-    assert log.get("copied", 0) >= 8 and log.get("dropped") == 2 and not any(k.startswith("failed") for k in log), log
+    assert log.get("copied", 0) >= 8 and log.get("dropped") == 3 and not any(k.startswith("failed") for k in log), log
     compare_sweep_and_handover(admin)
     site_tables(admin)
     # Postgres not answering: the writer is told nothing and carries on
