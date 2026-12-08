@@ -153,6 +153,7 @@ def results(out):
 
 def main():
     tmp = tempfile.mkdtemp()
+    os.environ["AGOL_REPORTS_DIR"] = tmp   # run logs (delete_ledger.main) go here, never into the real reports folder
     serve, ledger = os.path.join(tmp, "serve.duckdb"), os.path.join(tmp, "ledger.duckdb")
     serve_db(serve)
     facts = delete_live.Facts(serve)

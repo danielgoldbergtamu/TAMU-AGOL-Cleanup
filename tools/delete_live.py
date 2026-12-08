@@ -299,18 +299,34 @@ def preflight(set_id, csv_path, ledger_db, serve, confirm, today, operations):
     return kind, rows, facts
 
 
+class Progress(list):
+    """A run's rows, each written the moment it is recorded (the maintainer, 7 December 2026: "I want the script to write
+    out as it goes, not just at the end, and I want to see results in the console so I know it's running"): a line on
+    the screen, a row in the results CSV and a row in the ledger (DELETE_Action, append-only). A run that stops part way
+    leaves every row it reached."""
+
+    def __init__(self, ledger_db, out_dir):
+        super().__init__()
+        self.ledger_db, self.path_csv = ledger_db, os.path.join(out_dir, "results.csv")
+        with open(self.path_csv, "w", newline="", encoding="utf-8") as f:
+            csv.DictWriter(f, fieldnames=ACTION_COLUMNS).writeheader()
+
+    def append(self, o):
+        from delete_ledger import connect
+        with connect(self.ledger_db) as con:
+            ensure_columns(con)
+            con.execute(f"INSERT INTO DELETE_Action ({', '.join(ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(ACTION_COLUMNS))})",
+                        [o.get(c) for c in ACTION_COLUMNS])
+        with open(self.path_csv, "a", newline="", encoding="utf-8") as f:
+            csv.DictWriter(f, fieldnames=ACTION_COLUMNS).writerow({c: o.get(c) for c in ACTION_COLUMNS})
+        super().append(o)
+        what = f"{o.get('target_kind')} {o.get('target_id')}" + (f" \"{o['title']}\"" if o.get("title") else "")
+        print(f"  [{len(self)}] {what} ({o.get('owner') or ''}): {o.get('result')}: {o.get('message') or ''}", flush=True)
+
+
 def save(out, ledger_db, out_dir, set_id, run_id):
-    """The run's rows into DELETE_Action (append-only) and its results CSV."""
-    from delete_ledger import connect
-    with connect(ledger_db) as con:
-        ensure_columns(con)
-        con.executemany(f"INSERT INTO DELETE_Action ({', '.join(ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(ACTION_COLUMNS))})",
-                        [[o.get(c) for c in ACTION_COLUMNS] for o in out])
-    path_csv = os.path.join(out_dir, "results.csv")
-    with open(path_csv, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=ACTION_COLUMNS)
-        w.writeheader()
-        w.writerows([{c: o.get(c) for c in ACTION_COLUMNS} for o in out])
+    """The run's summary: its rows are already in DELETE_Action and its results CSV (Progress)."""
+    path_csv = out.path_csv
     tally = {}
     for o in out:
         tally[o["result"]] = tally.get(o["result"], 0) + 1
@@ -376,7 +392,7 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
     if overrides:
         print(f"OVERRIDES for this run: {', '.join(overrides)} (recorded on every row they change)")
 
-    out, changes = [], [0]
+    out, changes = Progress(ledger_db, out_dir), [0]
 
     def record(kind_, tid, title, owner, typ, state, action, result, message, phase, path, ev):
         out.append(dict(zip(ACTION_COLUMNS, [set_id, run_id, phase, kind_, tid, title, owner, typ, 0.0, 0.0, state, action, result,
@@ -585,7 +601,7 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
     out_dir = out_dir or os.path.join(db.reports_dir(), "runs", run_id)
     os.makedirs(out_dir, exist_ok=True)
     checks = latest_account_checks(ledger_db)
-    out, changes, full, earlier = [], [0], [False], [0]
+    out, changes, full, earlier = Progress(ledger_db, out_dir), [0], [False], [0]
     from_report = kind == "accounts" and not read_all and facts.shared_items is not None
     source = f"the item report {facts.item_report}" if from_report else "ArcGIS Online (every item)"
 
@@ -701,7 +717,7 @@ def undo(set_id, run_id, ledger_db, confirm, agol=None, now=None, out_dir=None):
     undo_id = f"{now:%Y%m%d-%H%M%S}-undo"
     out_dir = out_dir or os.path.join(db.reports_dir(), "runs", undo_id)
     os.makedirs(out_dir, exist_ok=True)
-    out = []
+    out = Progress(ledger_db, out_dir)
 
     def record(kind_, tid, owner, action, result, message):
         out.append({"set_id": set_id, "run_id": undo_id, "phase": "undo", "target_kind": kind_, "target_id": tid, "owner": owner,

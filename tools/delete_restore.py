@@ -135,24 +135,27 @@ def restore(set_id, item_id, ledger_db, confirm, portals=None, now=None, out_dir
     run_id = f"{now:%Y%m%d-%H%M%S}-restore"
     out_dir = out_dir or os.path.join(db.reports_dir(), "runs", run_id)
     os.makedirs(out_dir, exist_ok=True)
-    out = []
+    out = delete_live.Progress(ledger_db, out_dir)   # each row written as it happens (7 December 2026)
 
     def record(phase, result, message, ev=None):
         out.append({"set_id": set_id, "run_id": run_id, "phase": phase, "target_kind": "item", "target_id": item_id, "title": title,
                     "owner": owner, "item_type": typ, "action": phase, "result": result, "message": message,
                     "acted_at": datetime.datetime.now(), "evidence_sha256": ev})
 
+    print(f"reading the Lifeboat copy {lb_id} ...", flush=True)
     lb_item = portals.lifeboat_item(lb_id)
     if lb_item is None:
         record("restore", "restore failed", f"the Lifeboat copy {lb_id} is not in the Lifeboat")
     else:
         try:
+            print(f"copying it to ArcGIS Online under {owner} ...", flush=True)
             new, made = portals.clone(lb_item, owner)
             shared, missing = portals.share(new, access, gids)
             new_url = portals.item_url("agol", new.id)
             record("restore", "restored", f"as {new.id} ({new_url}); shared {access or 'private'}"
                    + (f" and with {len(shared)} group(s)" if shared else "") + (f"; {len(missing)} group(s) no longer exist" if missing else "")
                    + (f"; {len(made) - 1} more item(s) copied with it: {', '.join(i for i in made if i != new.id)}" if len(made) > 1 else ""))
+            print(f"checking the restored copy {new.id} against the Lifeboat copy ...", flush=True)
             rf, lf = portals.facts(new), portals.facts(lb_item)
             tests, detail = compare_restored(rf, lf)
             ok = all(v for v in tests.values() if v is not None)
