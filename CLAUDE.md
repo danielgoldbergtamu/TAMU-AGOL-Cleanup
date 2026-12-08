@@ -286,6 +286,12 @@ image, checking a run) is in the private kubernetes-config repository, folder `1
   their facts (`delete_live.Facts`) from Postgres; the SQL runs on DuckDB and Postgres alike. The daily run compares
   `ledger` with what the hand-over brought into `public`, set by set (`pg_compare_sweep.compare_ledger`, recorded in
   `_pg_compare` as `ledger.*`). A copy that fails never stops a delete tool; it is retried at the next command.
+  A run or set whose rows in the job database are all in the other copy too counts as "not taken in yet", not as a
+  difference: the hand-over is behind, not wrong (8 December 2026: a restore recorded after the last hand-over).
+  **The sweep and backup pages read the sweep's own rows** (D-0183, "1A"): schema `sweep` together with `public`,
+  newest per item (`queries_pg.both`), so they show where the sweep really is, not where the last daily run left
+  it. Everything that decides a delete still reads `public`, through the hand-over. A restarted sweep starts its pass
+  from owner 1 again and skips what it has already checked and is unchanged (about 11 s per 25 owners).
 - The daily job stops unless its AGOL account can only view (`tools/check_read_only.py`). Never widen
   `agol_db.READ_ONLY_PRIVILEGES` to let it run with more.
 - **The Entra lookup** still needs Dan's Microsoft sign-in, so it runs on his workstation **every Monday, before

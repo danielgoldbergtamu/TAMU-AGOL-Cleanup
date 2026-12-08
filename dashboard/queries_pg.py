@@ -374,15 +374,38 @@ def selection(c, named, date="created", year_from=None, year_to=None, tiers=(), 
     return out
 
 
-# each item's newest Lifeboat check (DuckDB: QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at DESC) = 1)
-LATEST_CHECK = "(SELECT DISTINCT ON (item_id) * FROM lifeboat_check ORDER BY item_id, checked_at DESC)"
+def both(c, table, key, newest):
+    """A table of the Lifeboat check as the sweep pages read it (Dan, 8 December 2026, D-0183: "1A"): the sweep's own
+    rows (schema sweep, copied every 5 minutes) with the job database's (public: what the hand-over took in, and the
+    workstation's checks), one row per key, the newest. Over the columns both have; only public's while the sweep's
+    are not in Postgres. The delete checks never read this: they read public, through the hand-over."""
+    cols = [x for (x,) in fetch(c, "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' "
+                                   "AND table_name = %s ORDER BY ordinal_position", [table])]
+    mine = {x for (x,) in fetch(c, "SELECT column_name FROM information_schema.columns WHERE table_schema = 'sweep' "
+                                   "AND table_name = %s", [table])}
+    if not mine:
+        return f"(SELECT DISTINCT ON ({key}) * FROM public.{table} ORDER BY {key}, {newest} DESC)"
+    sel = ", ".join(q(x) for x in cols if x in mine)
+    return (f"(SELECT DISTINCT ON ({key}) * FROM (SELECT {sel} FROM sweep.{table} UNION ALL SELECT {sel} FROM public.{table}) u "
+            f"ORDER BY {key}, {newest} DESC)")
+
+
+def latest_check(c):
+    """Each item's newest Lifeboat check (DuckDB: QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at
+    DESC) = 1), from the sweep's rows and the job database's (both())."""
+    return both(c, "lifeboat_check", "item_id", "checked_at")
+
+
+def all_runs(c):
+    """Every Lifeboat check run, the sweep's and the job database's, once each (both())."""
+    return both(c, "lifeboat_runs", "run_id", '"at"')
 
 
 def backup(c, named):
     """As queries.backup."""
     if not named or not has(c, "LIFEBOAT_Check"):
         return None
-    checks = rows(c, f"SELECT * FROM {LATEST_CHECK} l ORDER BY backup_year, title, item_id")
+    checks = rows(c, f"SELECT * FROM {latest_check(c)} l ORDER BY backup_year, title, item_id")
     years = {}
     if has(c, "LIFEBOAT_RestoredYears"):
         years = {y: [o, w] for y, o, w in fetch(c, "SELECT year, restored_on, said_by FROM lifeboat_restoredyears "
@@ -470,7 +493,7 @@ def backup(c, named):
                     "depends_on": [[d, titles.get(d, "")] for d in deps[x["item_id"]]],
                     "used_by": [[u, titles.get(u, "")] for u in used_by.get(x["item_id"], [])],
                     "size": sizes.get(x["item_id"], [0, 0, ""]), "standing": standing})
-    runs_ = rows(c, 'SELECT run_id, "at", from_year, to_year, items, passed, seconds FROM lifeboat_runs ORDER BY "at" DESC LIMIT 1') \
+    runs_ = rows(c, f'SELECT run_id, "at", from_year, to_year, items, passed, seconds FROM {all_runs(c)} r ORDER BY "at" DESC LIMIT 1') \
         if has(c, "LIFEBOAT_Runs") else []
     return {"edition": "full", "items": out, "coverage": sorted(coverage.values(), key=lambda v: v["year"]),
             "restored_years": {str(k): v for k, v in years.items()},
@@ -778,7 +801,7 @@ def sweep(c, named):
         return None
     if not has(c, "LIFEBOAT_Check"):
         return {"edition": "full", "years": [], "months": [], "failures": [], "runs": [], "queue": None}
-    L = LATEST_CHECK + " l"
+    L = latest_check(c) + " l"
     restored = {y for (y,) in fetch(c, "SELECT DISTINCT year FROM lifeboat_restoredyears")} if has(c, "LIFEBOAT_RestoredYears") else set()
     years = rows(c, f"""SELECT backup_year AS year, COUNT(*) AS checked, COUNT(*) FILTER (WHERE passed) AS passed,
         COUNT(*) FILTER (WHERE found = false) AS missing, COUNT(*) FILTER (WHERE found AND NOT passed) AS failed,
@@ -798,7 +821,7 @@ def sweep(c, named):
         qs = "queue_size" if "queue_size" in run_cols else "NULL::integer AS queue_size"
         ck = "checked" if "checked" in run_cols else "NULL AS checked"
         cf = "carried_forward" if "carried_forward" in run_cols else "NULL AS carried_forward"
-        runs_ = rows(c, f'SELECT run_id, "at", {b}, {qs}, items, passed, {ck}, {cf}, seconds FROM lifeboat_runs ORDER BY "at" DESC LIMIT 60')
+        runs_ = rows(c, f'SELECT run_id, "at", {b}, {qs}, items, passed, {ck}, {cf}, seconds FROM {all_runs(c)} r ORDER BY "at" DESC LIMIT 60')
         for r_ in runs_:
             r_["at"] = str(r_["at"])[:16]
         last = next((r_ for r_ in runs_ if (r_["batch"] or "").startswith("owners-") and r_["queue_size"]), None)
@@ -808,7 +831,7 @@ def sweep(c, named):
     totals = rows(c, f"""SELECT COUNT(*) AS checked, COUNT(*) FILTER (WHERE passed) AS passed, COUNT(*) FILTER (WHERE found = false) AS missing,
         COUNT(*) FILTER (WHERE found AND NOT passed) AS failed, COUNT(DISTINCT lower(item_owner)) AS owners, MAX(checked_at) AS newest FROM {L}""")[0]
     totals["newest"] = str(totals["newest"] or "")[:16]
-    since = one(c, "SELECT COUNT(*) FROM lifeboat_check WHERE checked_at >= (SELECT MAX(checked_at) FROM lifeboat_check) - INTERVAL '24 hours'")[0]
+    since = one(c, f"SELECT COUNT(*) FROM {L} WHERE checked_at >= (SELECT MAX(checked_at) FROM {L}) - INTERVAL '24 hours'")[0]
     return {"edition": "full", "totals": totals, "last_24h": since, "queue": queue, "years": years, "months": months,
             "failures": failures, "runs": runs_}
 
@@ -875,7 +898,7 @@ def sweep_items(c, named, key):
         return None
     items = rows(c, f"""SELECT item_id, title, item_type, item_owner AS owner, CAST(created AS date) AS created, backup_year,
         CASE WHEN passed THEN 'passed' WHEN found = false THEN 'missing' ELSE 'failed' END AS state, failed_tests,
-        CAST(checked_at AS text) AS checked_at, run_id, agol_url, lifeboat_url FROM {LATEST_CHECK} l WHERE {cond}
+        CAST(checked_at AS text) AS checked_at, run_id, agol_url, lifeboat_url FROM {latest_check(c)} l WHERE {cond}
         ORDER BY lower(item_owner), created, item_id""", params)
     login = {}
     if has(c, "DASH_Account"):

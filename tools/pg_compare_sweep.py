@@ -9,8 +9,8 @@ copied into "public". Before the inbox goes, the two must agree, run by run, for
 For each table with a run_id that both have (LIFEBOAT_Check, LIFEBOAT_Runs, LIFEBOAT_AccountCheck,
 LIFEBOAT_GroupCheck) and each run the sweep has handed over (sweep.sweep_handedover): the rows of that run on each
 side, counted and digested over the columns both sides have (md5 of every row's text, in order). A run agrees when both
-match; is "not taken in yet" when the job database has none of its rows (handed over after the last daily run took the
-inbox in); and differs otherwise. Each check is recorded in public._pg_compare, with the runs that differ by name.
+match; is "not taken in yet" when the job database has none of its rows, or only some of them and nothing else (handed
+over after the last daily run took the inbox in); and differs otherwise. Each check is recorded in public._pg_compare, with the runs that differ by name.
 
 Plain Postgres SQL (psycopg), the way every writer will go in the end (1C). Reads only; writes only _pg_compare. Reads
 nothing from and writes nothing to ArcGIS Online.
@@ -27,7 +27,7 @@ import agol_pg  # noqa: E402
 # their names in Postgres: lower case (agol_pg_sync.pg_name)
 TABLES = ("lifeboat_check", "lifeboat_runs", "lifeboat_accountcheck", "lifeboat_groupcheck")
 # the deletion ledger's, compared set by set (compare_ledger)
-LEDGER_TABLES = ("delete_set", "delete_action", "delete_restore", "delete_evidence")
+LEDGER_TABLES = ("delete_set", "delete_action", "delete_restore", "delete_works", "delete_evidence")
 RECORD = ("CREATE TABLE IF NOT EXISTS public._pg_compare (checked_at timestamptz NOT NULL DEFAULT now(), table_name text, "
           "runs_agree integer, runs_not_taken_in integer, runs_differ integer, differing text, code_version text)")
 
@@ -54,6 +54,14 @@ def has_table(c, schema, table):
                           (schema, table)).fetchone())
 
 
+def behind(c, mine_schema, job, table, cols, key, value):
+    """Whether the job database holds only rows that mine_schema holds too, for this run or set: the hand-over is behind
+    (8 December 2026: a restore recorded after the last hand-over), not in disagreement."""
+    row = "ROW(" + ", ".join(q(x) for x in cols) + ")::text"
+    return c.execute(f"SELECT COUNT(*) FROM (SELECT {row} FROM {q(job)}.{q(table)} WHERE {q(key)} = %s EXCEPT ALL "
+                     f"SELECT {row} FROM {q(mine_schema)}.{q(table)} WHERE {q(key)} = %s) x", (value, value)).fetchone()[0] == 0
+
+
 def _compare(c, mine_schema, job, tables, key, runs, label, record):
     """[(label + table, agree, not_taken_in, differ, [differing])] of each table, run (or set) by run, and recorded."""
     out = []
@@ -74,6 +82,8 @@ def _compare(c, mine_schema, job, tables, key, runs, label, record):
                 not_yet += 1
             elif s[r] == j[r]:
                 agree += 1
+            elif behind(c, mine_schema, job, t, cols, key, r):
+                not_yet += 1   # every row the job database has is here: the rest is not handed over yet
             else:
                 differ.append(f"{r} ({s[r][0]} rows in {mine_schema}, {j[r][0]} in the job database)")
         out.append((label + t, agree, not_yet, len(differ), differ))

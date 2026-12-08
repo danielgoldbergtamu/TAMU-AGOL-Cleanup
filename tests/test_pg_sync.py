@@ -152,15 +152,18 @@ def compare_sweep_and_handover(admin):
     admin.execute("CREATE TABLE cmp_ledger.delete_set (set_id text, reason_code text)")
     admin.execute("INSERT INTO cmp_ledger.delete_set VALUES ('s1', 'test-delete'), ('s2', 'other')")
     admin.execute("CREATE TABLE cmp_ledger.delete_action (set_id text, run_id text, target_id text, result text)")
-    admin.execute("INSERT INTO cmp_ledger.delete_action VALUES ('s1', 'x', 'a', 'deleted'), ('s2', 'y', 'b', 'would delete')")
+    admin.execute("INSERT INTO cmp_ledger.delete_action VALUES ('s1', 'x', 'a', 'deleted'), ('s2', 'y', 'b', 'would delete'), "
+                  "('s3', 'z', 'c', 'restored'), ('s3', 'w', 'c', 'passed')")
     admin.execute("CREATE TABLE cmp_job.delete_set (set_id text, reason_code text)")
     admin.execute("INSERT INTO cmp_job.delete_set VALUES ('s1', 'test-delete')")
     admin.execute("CREATE TABLE cmp_job.delete_action (set_id text, run_id text, target_id text, result text)")
-    admin.execute("INSERT INTO cmp_job.delete_action VALUES ('s1', 'x', 'a', 'skipped')")
+    admin.execute("INSERT INTO cmp_job.delete_action VALUES ('s1', 'x', 'a', 'skipped'), ('s3', 'z', 'c', 'restored')")
+    admin.execute("INSERT INTO cmp_ledger.delete_set VALUES ('s3', 'test-delete')")
     led = pcs.compare_ledger(admin, ledger="cmp_ledger", job="cmp_job")
     got = {t: (a, n, d) for t, a, n, d, _ in led}
-    # s1 agrees in delete_set and differs in delete_action; s2 is not taken in yet in either
-    assert got == {"ledger.delete_set": (1, 1, 0), "ledger.delete_action": (0, 1, 1)}, got
+    # s1 agrees in delete_set and differs in delete_action; s2 is not taken in yet in either; s3's delete_action is
+    # only partly handed over (the job database's one row is in the ledger too): not taken in yet, not a difference
+    assert got == {"ledger.delete_set": (1, 2, 0), "ledger.delete_action": (0, 2, 1)}, got
     assert pcs.compare_ledger(admin, ledger="no_such_schema", job="cmp_job") == []
 
 
