@@ -1427,11 +1427,16 @@ async function depsView() {
     { h: "Owner", k: "owner" }, { h: "What happened", k: "status" }, { h: "When", f: r => esc(String(r.read_at || "").slice(0, 16)) }], X.errors || []);
 }
 
+// The sweep's results are asked for again when the copy this tab holds is over five minutes old: on opening the page,
+// and when the sweep reports while it is showing (the page says "within about five minutes of each batch").
+const SWEEP_FRESH_MS = 5 * 60000;
+var sweepAt = 0;   // var: the live push may call sweepView before this line has run
 async function sweepView(open) {
   $("#sweep").classList.toggle("sw-single", !!open);
   if (open) return sweepDetail(open);
   $("#sw-detail").hidden = true;
   sweepLive();
+  if (Date.now() - sweepAt > SWEEP_FRESH_MS) { delete viewCache.sweep; sweepAt = Date.now(); }
   const X = await apiData("sweep");
   if (!X) { $("#sw-tiles").innerHTML = '<p class="note">The sweep\'s results could not be loaded.</p>'; return; }
   const T = X.totals || {}, Q = X.queue, a = (k, s_) => `<a href="#sw:all:${k}">${s_}</a>`;
@@ -1560,9 +1565,10 @@ addEventListener("hashchange", route);
 // The live lines (item dependencies, the sweep's "Right now"): redrawn the moment a run reports, pushed by the site
 // from Postgres (kubernetes-config#289 phase 2), while their page is showing and the tab is visible. Without the push
 // (not connected, or a site without Postgres) they are asked for every 15 seconds instead; with it, once a minute only,
-// so "minutes ago" and a stall (a run that has stopped reporting sends nothing) still show. Nothing else is fetched again.
+// so "minutes ago" and a stall (a run that has stopped reporting sends nothing) still show. The sweep's tables are asked
+// for again at most every five minutes (sweepView); nothing else is fetched again.
 const LIVE_DRAW = { "item-dependencies": () => { if (!$("#deps").hidden) depsLive(); },
-  "lifeboat-sweep": () => { if (!$("#sweep").hidden && !$("#sweep").classList.contains("sw-single")) sweepLive(); } };
+  "lifeboat-sweep": () => { if (!$("#sweep").hidden && !$("#sweep").classList.contains("sw-single")) (Date.now() - sweepAt > SWEEP_FRESH_MS ? sweepView() : sweepLive()); } };
 var pushed = false, lastDraw = 0;   // var: depsLive reads it, and may run before this line
 const drawLive = jobs => { if (document.hidden) return; lastDraw = Date.now(); jobs.forEach(j => LIVE_DRAW[j] && LIVE_DRAW[j]()); };
 if (window.EventSource) {
