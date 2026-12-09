@@ -112,8 +112,10 @@ def run_and_hand_over(args, label, check_args):
     lifeboat_check.beat(force=True, state="reading", batch=label)   # listing the Lifeboat and ArcGIS Online before checking
     run_id, checked, items = lifeboat_check.main(check_args + ["--db", args.db])
     log(f"{label}: {items} items, {checked} checked this time (run {run_id})")
-    hand_over(args, label)
-    to_postgres(args)
+    try:
+        hand_over(args, label)
+    finally:   # a failed hand-over (a full inbox, 9 December 2026) must not stop the copy to Postgres as well
+        to_postgres(args)
     return checked, items
 
 

@@ -172,7 +172,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="navrow"><span class="navlabel">Content</span><a href="#content">Content</a><a href="#items">Largest layers</a></div>
   <div class="navrow"><span class="navlabel">Removal process</span><a href="#process">How removal works</a><a href="#tested">Cases tested</a></div>
   <div class="navrow"><span class="navlabel">Removal</span><a href="#removals">Proposed removals</a><a href="#review">Review</a><a href="#batch">Delete batch</a><a href="#removed">Removals done</a></div>
-  <div class="navrow"><span class="navlabel">AGOL Backups</span><a href="#backup">Backup check</a><a href="#sweep">Item sweeps</a></div>
+  <div class="navrow"><span class="navlabel">AGOL Backups</span><a href="#backup">Backup check</a><a href="#sweep">Item sweeps</a><a href="#usersweep">User sweeps</a></div>
   <div class="navrow"><span class="navlabel">Item dependencies</span><a href="#deps">Progress</a></div>
 </nav>
 
@@ -285,6 +285,16 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <div class="tw tall" id="st-list"></div></div>
 </section>
 
+<section class="panel stack" id="usersweep">
+  <div class="card"><h2>User sweeps</h2>
+    <p class="lede">First the sweep goes through the accounts, one batch of 25 at a time: every account that is not current and owns
+      content, longest since its last sign-in first, the order they would be removed in. For each account it checks every item and
+      group it owns, and whether the account itself is in the Lifeboat. An account is complete when the account, all of its items and
+      all of its groups are there. After the last account it goes year by year, then begins the accounts again, checking only what
+      changed. A restart (after a stall, or a new version) begins the accounts again from the first.</p>
+    <div class="tiles" id="sw-acct"></div></div>
+  <div class="card"><h3>Where the sweep is</h3><div class="sw-live-us"></div><div id="sw-queue"></div></div>
+</section>
 <section class="panel stack" id="sweep">
   <div class="card"><h2>Item sweeps</h2>
   <p class="lede">The Lifeboat sweep checks each item in ArcGIS Online against its copy in the Lifeboat, owners not current first, in
@@ -292,7 +302,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     about five minutes of each batch. Click a year, month or test for the owners and items behind it, and download
     them to run through the backup again.</p>
   <div class="tiles" id="sw-tiles"></div></div>
-  <div class="card"><h3>Where the sweep is</h3><div id="sw-live"></div><div id="sw-queue"></div></div>
+  <div class="card"><h3>Where the sweep is</h3><div id="sw-live"></div></div>
   <div class="card"><h3>Each item's latest check, by year</h3>
     <div class="sw-legend"><span><i style="background:var(--ok)"></i>passed</span><span><i style="background:var(--warn)"></i>in the Lifeboat, a test failed</span><span><i style="background:var(--limit)"></i>not in the Lifeboat</span></div>
     <div class="chart" id="sw-years"></div><div class="tw" id="sw-years-t"></div></div>
@@ -1349,7 +1359,7 @@ const MONTHS = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep
 // Right now, from the sweep's heartbeat (live: no hand-over needed). Red when it has stalled (Dan, 8 December 2026, 1A).
 async function sweepLive() {
   const res = await fetch("/api/sweep-live", { credentials: "same-origin" }).catch(() => null);
-  const L = res && res.ok ? await res.json().catch(() => null) : null, el = $("#sw-live");
+  const L = res && res.ok ? await res.json().catch(() => null) : null, el = { set innerHTML(h) { document.querySelectorAll("#sw-live, .sw-live-us").forEach(e => e.innerHTML = h); } };
   if (!L || !L.state) { el.innerHTML = '<p class="note">Right now: no word from the sweep yet (it reports from version 7bc2132 on).</p>'; return; }
   const when = s_ => esc(String(s_ || "").replace("T", " ").slice(0, 16));
   const what = L.state === "checking" ? `checking ${esc(L.batch || "")}: ${n(L.done || 0)} of ${n(L.items || 0)} items`
@@ -1435,6 +1445,30 @@ async function depsView() {
 // and when the sweep reports while it is showing (the page says "within about five minutes of each batch").
 const SWEEP_FRESH_MS = 5 * 60000;
 var sweepAt = 0;   // var: the live push may call sweepView before this line has run
+// The user sweeps (Dan, 9 December 2026: "a user sweeps standalone page next to item sweeps"): the accounts' checks and
+// where the sweep is in going through them, from the same tables as the item sweeps (asked for once, apiData).
+async function usersView() {
+  sweepLive();
+  if (Date.now() - sweepAt > SWEEP_FRESH_MS) { delete viewCache.sweep; sweepAt = Date.now(); }
+  const X = await apiData("sweep");
+  if (!X) { $("#sw-acct").innerHTML = '<p class="note">The sweep\'s results could not be loaded.</p>'; return; }
+  const Q = X.queue;
+  const A = X.accounts;
+  $("#sw-acct").innerHTML = A ? [["Accounts checked", n(A.checked), `newest ${esc(A.newest)}`],
+    ["Complete in the Lifeboat", n(A.complete), `${pct(A.complete, A.checked)}: account, items and groups`],
+    ["Not complete", n(A.incomplete), `${pct(A.incomplete, A.checked)}: in the Lifeboat, some items or groups not`],
+    ["No Lifeboat account", n(A.no_account), pct(A.no_account, A.checked)],
+    ["Their items in the Lifeboat", n(A.items_confirmed), `of ${n(A.items)} (${pct(A.items_confirmed, A.items)})`],
+    ["Their groups in the Lifeboat", n(A.groups_in_lifeboat), `of ${n(A.groups)} (${pct(A.groups_in_lifeboat, A.groups)})`]]
+    .map(([l, v, nn]) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("")
+    : '<p class="note">No account checks yet.</p>';
+  $("#sw-queue").innerHTML = Q ? `<p><b>${n(Q.done)} of ${n(Q.size)} accounts</b> this time through (${pct(Q.done, Q.size)}): batch ${esc(Q.batch)}, ${esc(Q.at)}.</p>`
+      + `<div class="sw-bar" role="img" aria-label="${pct(Q.done, Q.size)} of the accounts"><span style="width:${(100 * Q.done / Q.size).toFixed(1)}%"></span></div>`
+      + (Q.started ? `<p class="small">This time through began ${esc(Q.started)}, ${n(Q.batches || 0)} batch${Q.batches === 1 ? "" : "es"} so far. `
+        + (Q.finished ? `All the accounts have been gone through ${n(Q.finished)} time${Q.finished === 1 ? "" : "s"}, last finished ${esc(Q.last_finished)}. ` : "No time through has reached the last account yet. ")
+        + `Begun ${n(Q.starts || 0)} times in all; most were restarts.</p>` : "")
+    : '<p class="note">Not recorded yet: the sweep notes its place in the owner order from this version on, and it shows here after its next batch reaches the site.</p>';
+}
 async function sweepView(open) {
   $("#sweep").classList.toggle("sw-single", !!open);
   if (open) return sweepDetail(open);
@@ -1448,10 +1482,6 @@ async function sweepView(open) {
     ["Not in the Lifeboat", a("missing", n(T.missing || 0)), pct(T.missing, T.checked)], ["A test failed", a("failed", n(T.failed || 0)), pct(T.failed, T.checked)],
     ["Checks in the last day", n(X.last_24h || 0), `newest ${esc(T.newest || "")}`]]
     .map(([l, v, nn]) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("");
-  $("#sw-queue").innerHTML = Q ? `<p><b>${n(Q.done)} of ${n(Q.size)} accounts</b> in the owner order (${pct(Q.done, Q.size)}), batch ${esc(Q.batch)}, ${esc(Q.at)}.</p>`
-      + `<div class="sw-bar" role="img" aria-label="${pct(Q.done, Q.size)} of the owner order"><span style="width:${(100 * Q.done / Q.size).toFixed(1)}%"></span></div>`
-      + '<p class="note">The owner order is every account not current that owns content, longest since its last sign-in first. After it, the sweep goes year by year, then starts again, checking only what changed.</p>'
-    : '<p class="note">Not recorded yet: the sweep notes its place in the owner order from this version on, and it shows here after its next batch reaches the site.</p>';
   const yrs = X.years || [];
   stackbars("#sw-years", yrs.map(y => ({ label: String(y.year), key: y.year, v: y })), SW_SEGS);
   table("#sw-years-t", [{ h: "Year", f: y => `${esc(y.year)}${y.restored ? "" : ' <span class="muted small">not restored</span>'}` }, { h: "Owners", n: 1, f: y => n(y.owners) },
@@ -1521,7 +1551,7 @@ function testedView() {
     { h: "Status", f: x => x.ok ? '<span class="bk-ok">passed</span>' : '<span class="muted">to test</span>' },
     { h: "Sets", f: x => (x.sets || []).map(id => `<a href="#set:${encodeURIComponent(id)}">${esc(id.replace("20261207-test-delete-", "test "))}</a>`).join("<br>") }], CASES);
 }
-const REDRAW = { deps: () => depsView(), sweep: () => sweepView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
+const REDRAW = { deps: () => depsView(), sweep: () => sweepView(), usersweep: () => usersView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   $("#backup")?.classList.remove("bk-single");
@@ -1572,7 +1602,8 @@ addEventListener("hashchange", route);
 // so "minutes ago" and a stall (a run that has stopped reporting sends nothing) still show. The sweep's tables are asked
 // for again at most every five minutes (sweepView); nothing else is fetched again.
 const LIVE_DRAW = { "item-dependencies": () => { if (!$("#deps").hidden) depsLive(); },
-  "lifeboat-sweep": () => { if (!$("#sweep").hidden && !$("#sweep").classList.contains("sw-single")) (Date.now() - sweepAt > SWEEP_FRESH_MS ? sweepView() : sweepLive()); } };
+  "lifeboat-sweep": () => { if (!$("#sweep").hidden && !$("#sweep").classList.contains("sw-single")) (Date.now() - sweepAt > SWEEP_FRESH_MS ? sweepView() : sweepLive());
+    if (!$("#usersweep").hidden) (Date.now() - sweepAt > SWEEP_FRESH_MS ? usersView() : sweepLive()); } };
 var pushed = false, lastDraw = 0;   // var: depsLive reads it, and may run before this line
 const drawLive = jobs => { if (document.hidden) return; lastDraw = Date.now(); jobs.forEach(j => LIVE_DRAW[j] && LIVE_DRAW[j]()); };
 if (window.EventSource) {

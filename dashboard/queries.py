@@ -845,7 +845,7 @@ def sweep(c, named):
     if not named:
         return None
     if not has(c, "LIFEBOAT_Check"):
-        return {"edition": "full", "years": [], "months": [], "failures": [], "runs": [], "queue": None}
+        return {"edition": "full", "years": [], "months": [], "failures": [], "runs": [], "queue": None, "accounts": None}
     L = latest_check(c) + " l"
     restored = {y for (y,) in fetch(c, "SELECT DISTINCT year FROM lifeboat_restoredyears")} if has(c, "LIFEBOAT_RestoredYears") else set()
     years = rows(c, f"""SELECT backup_year AS year, COUNT(*) AS checked, COUNT(*) FILTER (WHERE passed) AS passed,
@@ -873,11 +873,30 @@ def sweep(c, named):
         if last:
             done = int(last["batch"].split("-")[2])
             queue = {"done": done, "size": last["queue_size"], "batch": last["batch"], "at": last["at"]}
+            # the passes through the owner order (Dan, 9 December 2026: "a section that describes the user sweeps so I
+            # can know where we are at"): each start is a batch owners-1-..., each finish a batch reaching the end
+            p = rows(c, f"""SELECT COUNT(*) FILTER (WHERE batch LIKE 'owners-1-%%') AS starts,
+                    MAX("at") FILTER (WHERE batch LIKE 'owners-1-%%') AS started,
+                    COUNT(*) FILTER (WHERE queue_size > 0 AND CAST(split_part(batch, '-', 3) AS integer) >= queue_size) AS finished,
+                    MAX("at") FILTER (WHERE queue_size > 0 AND CAST(split_part(batch, '-', 3) AS integer) >= queue_size) AS last_finished,
+                    COUNT(*) FILTER (WHERE "at" >= (SELECT MAX("at") FROM {all_runs(c)} s WHERE s.batch LIKE 'owners-1-%%')) AS batches
+                FROM {all_runs(c)} r WHERE batch ~ '^owners-[0-9]+-[0-9]+$'""")[0]
+            queue.update({k: (str(v)[:16] if k in ("started", "last_finished") and v else v) for k, v in p.items()})
+    accounts = None
+    if has(c, "LIFEBOAT_AccountCheck"):
+        accounts = rows(c, f"""SELECT COUNT(*) AS checked, COUNT(*) FILTER (WHERE complete) AS complete,
+                COUNT(*) FILTER (WHERE NOT complete AND lifeboat_account_exists) AS incomplete,
+                COUNT(*) FILTER (WHERE NOT lifeboat_account_exists) AS no_account,
+                COALESCE(SUM(items), 0) AS items, COALESCE(SUM(items_confirmed), 0) AS items_confirmed,
+                COALESCE(SUM(groups_owned), 0) AS groups, COALESCE(SUM(groups_in_lifeboat), 0) AS groups_in_lifeboat,
+                MAX(verified_at) AS newest
+            FROM {both(c, "lifeboat_accountcheck", "account", "verified_at")} a""")[0]
+        accounts["newest"] = str(accounts["newest"] or "")[:16]
     totals = rows(c, f"""SELECT COUNT(*) AS checked, COUNT(*) FILTER (WHERE passed) AS passed, COUNT(*) FILTER (WHERE found = false) AS missing,
         COUNT(*) FILTER (WHERE found AND NOT passed) AS failed, COUNT(DISTINCT lower(item_owner)) AS owners, MAX(checked_at) AS newest FROM {L}""")[0]
     totals["newest"] = str(totals["newest"] or "")[:16]
     since = one(c, f"SELECT COUNT(*) FROM {L} WHERE checked_at >= (SELECT MAX(checked_at) FROM {L}) - INTERVAL '24 hours'")[0]
-    return {"edition": "full", "totals": totals, "last_24h": since, "queue": queue, "years": years, "months": months,
+    return {"edition": "full", "totals": totals, "last_24h": since, "queue": queue, "accounts": accounts, "years": years, "months": months,
             "failures": failures, "runs": runs_}
 
 
