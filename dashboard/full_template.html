@@ -141,7 +141,7 @@ a.pill.fbtn.on { color: var(--current); border-color: currentColor; box-shadow: 
 #backup.bk-single > .card:not(#bk-detail) { display: none; }
 #removed.rd-single > .card:not(#rd-detail) { display: none; }
 #sweep.sw-single > .card:not(#sw-detail) { display: none; }   /* one part of the sweep: #sw:<what>:<state> */
-.sw-legend { display: flex; gap: 1em; flex-wrap: wrap; font-size: .85em; margin: .3em 0 .6em; } .sw-legend i { display: inline-block; width: .9em; height: .9em; border-radius: 2px; margin-right: .3em; vertical-align: -1px; }
+.sw-legend { display: flex; gap: 1em; flex-wrap: wrap; font-size: .85em; margin: .3em 0 .6em; } .sw-legend i { display: inline-block; width: .9em; height: .9em; border-radius: 2px; margin-right: .3em; vertical-align: -1px; } #tip .sw-key { display: inline-block; width: .8em; height: .8em; border-radius: 2px; margin-right: .35em; vertical-align: -1px; }
 .sw-stalled { color: var(--limit); border: 1px solid currentColor; border-radius: 6px; padding: 6px 10px; }
 .sw-bar { height: 14px; background: var(--line); border-radius: 7px; overflow: hidden; } .sw-bar > span { display: block; height: 100%; background: var(--current); }   /* a set's own page: #set:<set id> (Dan, 7 December 2026) */   /* an item's own page: #bk:<item id> */
 .bk-detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
@@ -1331,10 +1331,14 @@ function stackbars(el, rows, segs) {   // rows [{label, v: {seg: n}, key}], each
   const tot = r => segs.reduce((a, [k]) => a + (r.v[k] || 0), 0), max = Math.max(1, ...rows.map(tot)), x = v => pw * v / max;
   let y = 2, out = ""; const H = rows.length * rh + 30;
   for (const t of ticks(max, 5)) out += `<line class="grid" x1="${lw + x(t)}" x2="${lw + x(t)}" y1="0" y2="${H - 22}"/><text x="${lw + x(t)}" y="${H - 6}" text-anchor="middle">${n(t)}</text>`;
+  // the hover shows every class of the bar with its share, the one under the pointer in bold (Dan, 9 December 2026)
+  const tipFor = (r, here) => { const t = tot(r);
+    return `<b>${esc(r.label)}</b>: ${n(tot(r))}<br>` + segs.map(([k, color, word]) => { const line = `<i class="sw-key" style="background:${color}"></i>${n(r.v[k] || 0)} ${esc(word)} (${pct(r.v[k] || 0, t) || "0%"})`;
+      return k === here ? `<b>${line}</b>` : line; }).join("<br>"); };
   rows.forEach((r, i) => {
     let at = lw; out += `<text x="0" y="${y + rh / 2 + 4}">${esc(r.label)}</text>`;
     for (const [k, color, word] of segs) { const w = x(r.v[k] || 0); if (w <= 0) continue;
-      out += `<rect class="seg" x="${at}" y="${y + (rh - bh) / 2}" width="${Math.max(w - 1, .5)}" height="${bh}" fill="${color}" data-href="#sw:${r.key}:${k}" data-tip="${esc(`<b>${r.label}</b><br>${n(r.v[k])} ${word}`)}" tabindex="0" role="link" aria-label="${esc(`${r.label}: ${n(r.v[k])} ${word}`)}"/>`; at += w; }
+      out += `<rect class="seg" x="${at}" y="${y + (rh - bh) / 2}" width="${Math.max(w - 1, .5)}" height="${bh}" fill="${color}" data-href="#sw:${r.key}:${k}" data-tip="${esc(tipFor(r, k))}" tabindex="0" role="link" aria-label="${esc(`${r.label}: ${n(r.v[k])} ${word}`)}"/>`; at += w; }
     out += `<text class="val" x="${at + 6}" y="${y + rh / 2 + 4}">${n(tot(r))}</text>`; y += rh; });
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${out}</svg>`;
   box.querySelectorAll("rect.seg").forEach(g => { const show = e => tip(e, g.dataset.tip);
