@@ -167,7 +167,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   </div>
 </header>
 <nav aria-label="Sections">
-  <div class="navrow"><span class="navlabel">Status</span><a href="#overview">Overview</a><a href="#units">Colleges and departments</a><a href="#changes">Changes</a><a href="#quality">Data quality</a><a href="#runs">Runs</a></div>
+  <div class="navrow"><span class="navlabel">Status</span><a href="#overview">Overview</a><a href="#units">Colleges and departments</a><a href="#changes">Changes</a><a href="#quality">Data quality</a><a href="#runs">Runs</a><a href="#credits">Credits</a></div>
   <div class="navrow"><span class="navlabel">People</span><a href="#accounts">Accounts</a><a href="#users">Largest owners</a><a href="#people">Multi-Account Holders</a><a href="#students">Students</a><a href="#entragroups">Entra groups</a></div>
   <div class="navrow"><span class="navlabel">Content</span><a href="#content">Content</a><a href="#items">Largest layers</a></div>
   <div class="navrow"><span class="navlabel">Removal process</span><a href="#process">How removal works</a><a href="#tested">Cases tested</a></div>
@@ -316,6 +316,29 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="card" id="sw-detail" hidden><h3 id="sw-h"></h3><p class="note" id="sw-about"></p>
     <div class="selbar"><button type="button" id="sw-csv">Download items (CSV)</button><button type="button" id="sw-ocsv">Download owners (CSV)</button></div>
     <h4>Owners</h4><div class="tw" id="sw-owners"></div><h4>Items</h4><div class="tw tall" id="sw-items"></div></div>
+</section>
+
+<section class="panel stack" id="credits">
+  <div class="card"><h2>Credits</h2>
+  <p class="lede">ArcGIS Online credits: the balance left, what is used each day, and by whom. Taken by the daily run with the
+    read-only service account: the balance once a run, each account's use per day and service (ArcGIS Online keeps two years
+    of it), and the organization's credit reports. Storage, nearly all of the credits, is charged to the organization as a
+    whole, never to an account; what each account's storage costs is worked out here from the item history: each account's
+    share of the organization's feature storage, times what was billed for it.</p>
+  <div class="tiles" id="cr-tiles"></div></div>
+  <div class="card"><h3>Credits used per day</h3><div class="sw-legend" id="cr-daily-key"></div><div class="chart" id="cr-daily"></div>
+    <p class="note">Storage is charged daily for what is stored that day, so it falls the day content is deleted.</p></div>
+  <div class="card"><h3>Balance</h3><div class="chart" id="cr-bal"></div></div>
+  <div class="card"><h3>By month</h3><div class="sw-legend"><span><i style="background:var(--limit)"></i>storage</span><span><i style="background:var(--ok)"></i>transactions</span></div>
+    <div class="chart" id="cr-months"></div><div class="tw" id="cr-months-t"></div></div>
+  <div class="card"><h3>Accounts using the most transaction credits</h3><p class="note">Geocoding, routing, GeoEnrichment, analysis,
+    notebooks and the like: the credits that are charged to an account.</p><div class="tw tall" id="cr-accounts"></div></div>
+  <div class="card"><h3>Feature storage by account, now</h3><p class="note" id="cr-storage-note"></p><div class="tw tall" id="cr-storage"></div></div>
+  <div class="card"><h3>Storage that went, by month</h3><p class="note">Items not in the newest item list, by the month they were
+    last seen (the item history begins 30 March 2026; with no list on some days, an item is dated to the next list after it went).</p>
+    <div class="tw" id="cr-gone"></div><h3>By account</h3><div class="tw tall" id="cr-gone-owners"></div></div>
+  <div class="card"><h3>Credit reports</h3><p class="note">The organization's credit reports, against the daily use over the same days
+    (where those days have been taken: the first runs fill the two years a little at a time).</p><div class="tw" id="cr-reports"></div></div>
 </section>
 
 <section class="panel stack" id="deps">
@@ -1337,7 +1360,7 @@ function removedList() {
    status is", "visualize the sweep results", "drill down ... which users and which items have failed", and "export failures
    so they can be re-run with the backup tool again"). */
 const SW_SEGS = [["passed", "var(--ok)", "passed"], ["failed", "var(--warn)", "a test failed"], ["missing", "var(--limit)", "not in the Lifeboat"]];
-function stackbars(el, rows, segs) {   // rows [{label, v: {seg: n}, key}], each segment a link to #sw:<key>:<seg>
+function stackbars(el, rows, segs, href = (r, k) => `#sw:${r.key}:${k}`) {   // rows [{label, v: {seg: n}, key}]; href(row, seg): a segment's link, or none
   const box = $(el), W = Math.max(300, box.clientWidth || 600), lw = 90, vw = 70, rh = 25, bh = 14, pw = W - lw - vw;
   const tot = r => segs.reduce((a, [k]) => a + (r.v[k] || 0), 0), max = Math.max(1, ...rows.map(tot)), x = v => pw * v / max;
   let y = 2, out = ""; const H = rows.length * rh + 30;
@@ -1349,12 +1372,104 @@ function stackbars(el, rows, segs) {   // rows [{label, v: {seg: n}, key}], each
   rows.forEach((r, i) => {
     let at = lw; out += `<text x="0" y="${y + rh / 2 + 4}">${esc(r.label)}</text>`;
     for (const [k, color, word] of segs) { const w = x(r.v[k] || 0); if (w <= 0) continue;
-      out += `<rect class="seg" x="${at}" y="${y + (rh - bh) / 2}" width="${Math.max(w - 1, .5)}" height="${bh}" fill="${color}" data-href="#sw:${r.key}:${k}" data-tip="${esc(tipFor(r, k))}" tabindex="0" role="link" aria-label="${esc(`${r.label}: ${n(r.v[k])} ${word}`)}"/>`; at += w; }
+      out += `<rect class="seg" x="${at}" y="${y + (rh - bh) / 2}" width="${Math.max(w - 1, .5)}" height="${bh}" fill="${color}" ${href && href(r, k) ? `data-href="${href(r, k)}" role="link" ` : ""}data-tip="${esc(tipFor(r, k))}" tabindex="0" aria-label="${esc(`${r.label}: ${n(r.v[k])} ${word}`)}"/>`; at += w; }
     out += `<text class="val" x="${at + 6}" y="${y + rh / 2 + 4}">${n(tot(r))}</text>`; y += rh; });
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${out}</svg>`;
   box.querySelectorAll("rect.seg").forEach(g => { const show = e => tip(e, g.dataset.tip);
-    g.style.cursor = "pointer"; g.addEventListener("mousemove", show); g.addEventListener("focus", show); g.addEventListener("mouseleave", untip); g.addEventListener("blur", untip);
+    g.addEventListener("mousemove", show); g.addEventListener("focus", show); g.addEventListener("mouseleave", untip); g.addEventListener("blur", untip);
+    if (!g.dataset.href) return;
+    g.style.cursor = "pointer";
     const go = () => { untip(); location.hash = g.dataset.href; }; g.addEventListener("click", go); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); });
+}
+/* Credits (kubernetes-config#312; Dan, 9 December 2026: "track the credit usage and remaining balance over time"). */
+const CR_SERVICE = { features: "Feature storage", portal: "File storage", imagery: "Imagery storage", scene: "Scene storage", tiles: "Tile storage",
+  vectortiles: "Vector tile storage", notebooks: "Notebooks", naservicearea: "Service areas", nasimpleroute: "Simple routes",
+  natsproute: "Optimized routes", nacf: "Closest facility", naod: "Origin-destination matrix", navrp: "Multi-vehicle routes",
+  nalocalloc: "Location-allocation", geocode: "Geocoding", geoenrich: "GeoEnrichment", demogmaps: "Demographic maps",
+  spanalysis: "Spatial analysis", tilegen: "Tile generation", rasteranalysis: "Raster analysis" };
+const crName = k => CR_SERVICE[k] || k;
+const cr1 = v => v == null ? "" : (+v).toLocaleString(undefined, { maximumFractionDigits: Math.abs(+v) < 10 ? 2 : 0 });
+// lines over days: series [{key, label, color, points: [[day "YYYY-MM-DD", value]]}]
+function lines(el, series, opt = {}) {
+  const box = $(el), W = Math.max(300, box.clientWidth || 600), H = opt.h || 220, l = 70, r = 10, t = 8, b = 26;
+  const all = series.flatMap(s_ => s_.points);
+  if (!all.length) { box.innerHTML = '<p class="note">Nothing yet.</p>'; return; }
+  const ts = all.map(p => Date.parse(p[0])), t0 = Math.min(...ts), t1 = Math.max(...ts, t0 + 86400000);
+  // opt.fit: the axis spans the values (a balance), not 0 to the top
+  const hi = Math.max(1, ...all.map(p => +p[1])), lo0 = opt.fit ? Math.min(...all.map(p => +p[1])) : 0, pad = opt.fit ? Math.max((hi - lo0) * 0.1, hi * 0.001) : 0;
+  const step = (ticks(Math.max(hi - lo0 + 2 * pad, 1e-9), 4)[1]) || 1, lo = opt.fit ? Math.floor((lo0 - pad) / step) * step : 0, max = opt.fit ? Math.ceil((hi + pad) / step) * step : hi;
+  const x = d => l + (W - l - r) * (Date.parse(d) - t0) / (t1 - t0), y = v => t + (H - t - b) * (1 - (v - lo) / (max - lo));
+  let out = "";
+  for (let v = lo; v <= max + 1e-9; v += step) out += `<line class="grid" x1="${l}" x2="${W - r}" y1="${y(v)}" y2="${y(v)}"/><text x="${l - 6}" y="${y(v) + 4}" text-anchor="end">${n(v)}</text>`;
+  const months = []; for (let d = new Date(t0); d <= t1; d.setUTCMonth(d.getUTCMonth() + 1, 1)) months.push(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)));
+  const every = Math.max(1, Math.ceil(months.length / Math.floor((W - l) / 60)));
+  months.forEach((m, i) => { if (i % every || +m < t0) return; const xx = x(m.toISOString().slice(0, 10));
+    out += `<text x="${xx}" y="${H - 6}" text-anchor="middle">${m.toISOString().slice(0, 7)}</text>`; });
+  for (const s_ of series) {
+    if (!s_.points.length) continue;
+    out += `<polyline fill="none" stroke="${s_.color}" stroke-width="1.6" points="${s_.points.map(p => `${x(p[0]).toFixed(1)},${y(+p[1]).toFixed(1)}`).join(" ")}"/>`;
+    if (s_.points.length < 40) out += s_.points.map(p => `<circle cx="${x(p[0])}" cy="${y(+p[1])}" r="3" fill="${s_.color}"/>`).join("");
+  }
+  out += `<rect class="hover" x="${l}" y="${t}" width="${W - l - r}" height="${H - t - b}" fill="transparent"/>`;
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${out}</svg>`;
+  const days = [...new Set(all.map(p => p[0]))].sort(), at = {};
+  series.forEach(s_ => s_.points.forEach(p => { (at[p[0]] = at[p[0]] || {})[s_.key] = +p[1]; }));
+  const hit = box.querySelector("rect.hover");
+  hit.addEventListener("mousemove", e => { const bx = hit.getBoundingClientRect(), tt = t0 + (t1 - t0) * (e.clientX - bx.left) / bx.width;
+    let best = days[0]; for (const d of days) if (Math.abs(Date.parse(d) - tt) < Math.abs(Date.parse(best) - tt)) best = d;
+    tip(e, `<b>${esc(best)}</b><br>` + series.filter(s_ => at[best] && s_.key in at[best]).map(s_ => `<i class="sw-key" style="background:${s_.color}"></i>${cr1(at[best][s_.key])} ${esc(s_.label)}`).join("<br>")); });
+  hit.addEventListener("mouseleave", untip);
+}
+async function creditsView() {
+  const X = await apiData("credits");
+  if (!X) { $("#cr-tiles").innerHTML = '<p class="note">The credits could not be loaded.</p>'; return; }
+  const B = X.balance || [], bal = B[B.length - 1], R = X.rate, daily = X.daily || [];
+  const left = bal && R && R.per_day ? bal.credits / R.per_day : null;
+  const out = left == null ? "" : new Date(Date.parse(bal.at.slice(0, 10)) + left * 86400000).toISOString().slice(0, 10);
+  const last30 = daily.slice(-30), st30 = last30.reduce((a, d) => a + d.storage, 0), tr30 = last30.reduce((a, d) => a + d.transactions, 0);
+  $("#cr-tiles").innerHTML = [["Balance", bal ? n(bal.credits) : "not taken yet", bal ? `${esc(bal.at.slice(0, 16))}` : "the next daily run"],
+    ["Used a day", R && R.per_day ? n(R.per_day) : "", R ? `average of the ${n(R.days)} days to ${esc(R.last_day)}` : "no use taken yet"],
+    ["Days left at that rate", left == null ? "" : n(left), out ? `about ${esc(out)}` : ""],
+    ["Storage", st30 + tr30 ? pct(st30, st30 + tr30) : "", "of the credits used in the last 30 days"],
+    ["License", bal ? esc(bal.license_type || "") : "", bal && bal.expires ? `until ${esc(bal.expires)}` : ""]]
+    .map(([l_, v, nn]) => `<div class="tile"><span class="l">${l_}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("");
+  $("#cr-daily-key").innerHTML = '<span><i style="background:var(--limit)"></i>storage</span><span><i style="background:var(--ok)"></i>transactions</span>';
+  lines("#cr-daily", [{ key: "s", label: "storage", color: "var(--limit)", points: daily.map(d => [d.day, d.storage]) },
+                      { key: "t", label: "transactions", color: "var(--ok)", points: daily.map(d => [d.day, d.transactions]) }]);
+  lines("#cr-bal", [{ key: "b", label: "credits left", color: "var(--accent, #4a90d9)", points: B.map(b_ => [b_.at.slice(0, 10), b_.credits]) }], { h: 180, fit: true });
+  // months: storage and transactions from the per-day totals, services from the per-service rows
+  const M = {};
+  for (const d of daily) { const m = d.day.slice(0, 7), o = M[m] = M[m] || { month: m, storage: 0, transactions: 0, days: 0, svc: {} };
+    o.storage += d.storage; o.transactions += d.transactions; o.days += 1; }
+  for (const r_ of X.monthly || []) { const o = M[r_.month]; if (o) o.svc[r_.stype] = r_.credits; }
+  const months = Object.values(M).sort((a, b) => a.month.localeCompare(b.month));
+  stackbars("#cr-months", months.map(m => ({ label: m.month, key: m.month, v: { storage: m.storage, transactions: m.transactions } })),
+    [["storage", "var(--limit)", "storage"], ["transactions", "var(--ok)", "transactions"]], null);
+  const topSvc = m => Object.entries(m.svc).filter(([k]) => k !== "features").sort((a, b) => b[1] - a[1]).slice(0, 3)
+    .map(([k, v]) => `${esc(crName(k))} ${cr1(v)}`).join(", ");
+  table("#cr-months-t", [{ h: "Month", k: "month" }, { h: "Days taken", n: 1, f: m => n(m.days) }, { h: "Storage", n: 1, f: m => cr1(m.storage) },
+    { h: "Transactions", n: 1, f: m => cr1(m.transactions) }, { h: "Total", n: 1, f: m => cr1(m.storage + m.transactions) },
+    { h: "Largest after feature storage", f: topSvc }], months.slice().reverse());
+  table("#cr-accounts", [{ h: "Account", f: a => who(a.username) }, { h: "Last 30 days", n: 1, f: a => cr1(a.d30) },
+    { h: "Last 365 days", n: 1, f: a => cr1(a.d365) }, { h: "All taken", n: 1, f: a => cr1(a.total) },
+    { h: "First use", k: "first_day" }, { h: "Last use", k: "last_day" }], X.accounts || []);
+  const sc = X.storage_scale, perMb = 0.24 * (sc || 1);
+  $("#cr-storage-note").innerHTML = `From the newest item list (${esc(X.storage_as_of || "")}): ${n((X.storage_total_mb || 0) / 1024)} GB of feature storage in all. `
+    + (sc ? `Credits a month are each account's share of what was billed for feature storage over the last week (the item sizes, at 2.4 credits per 10 MB a month, come to ${pct(1, sc)} of it).`
+          : "Credits a month at 2.4 per 10 MB (what was billed is not taken yet).");
+  table("#cr-storage", [{ h: "Account", f: a => who(a.owner) }, { h: "Items", n: 1, f: a => n(a.items) }, { h: "Feature storage", n: 1, f: a => gb(a.feature_mb / 1024) },
+    { h: "File storage", n: 1, f: a => gb((a.file_mb || 0) / 1024) }, { h: "Credits a month", n: 1, f: a => n(a.feature_mb * perMb) }], X.storage || []);
+  table("#cr-gone", [{ h: "Month", k: "month" }, { h: "Items", n: 1, f: g => n(g.items) }, { h: "Accounts", n: 1, f: g => n(g.owners) },
+    { h: "Feature storage", n: 1, f: g => gb(g.feature_mb / 1024) }, { h: "File storage", n: 1, f: g => gb(g.file_mb / 1024) },
+    { h: "Credits a month no longer spent", n: 1, f: g => n(g.feature_mb * perMb) }], (X.gone || []).slice().reverse());
+  table("#cr-gone-owners", [{ h: "Account", f: g => who(g.owner) }, { h: "Month", k: "month" }, { h: "Items", n: 1, f: g => n(g.items) },
+    { h: "Feature storage", n: 1, f: g => gb(g.feature_mb / 1024) }, { h: "File storage", n: 1, f: g => gb(g.file_mb / 1024) },
+    { h: "Credits a month", n: 1, f: g => n(g.feature_mb * perMb) }, { h: "Last seen", f: g => g.first_gone === g.last_gone ? esc(g.last_gone) : `${esc(g.first_gone)} to ${esc(g.last_gone)}` }],
+    X.gone_owners || []);
+  table("#cr-reports", [{ h: "Report", k: "title" }, { h: "Kind", k: "kind" }, { h: "From", k: "period_start" }, { h: "To", k: "period_end" },
+    { h: "Credits", n: 1, f: r_ => cr1(r_.total) }, { h: "Storage", n: 1, f: r_ => cr1(r_.storage) },
+    { h: "Daily use, same days", n: 1, f: r_ => r_.usage_days ? `${cr1(r_.usage_total)} <span class="muted small">${n(r_.usage_days)} days</span>` : '<span class="muted">not taken yet</span>' },
+    { h: "Difference", n: 1, f: r_ => r_.usage_days && r_.total ? pct(r_.usage_total - r_.total, r_.total) : "" }], X.reports || []);
 }
 const MONTHS = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // Right now, from the sweep's heartbeat (live: no hand-over needed). Red when it has stalled (Dan, 8 December 2026, 1A).
@@ -1554,7 +1669,7 @@ function testedView() {
     { h: "Status", f: x => x.ok ? '<span class="bk-ok">passed</span>' : '<span class="muted">to test</span>' },
     { h: "Sets", f: x => (x.sets || []).map(id => `<a href="#set:${encodeURIComponent(id)}">${esc(id.replace("20261207-test-delete-", "test "))}</a>`).join("<br>") }], CASES);
 }
-const REDRAW = { deps: () => depsView(), sweep: () => sweepView(), usersweep: () => usersView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
+const REDRAW = { deps: () => depsView(), sweep: () => sweepView(), usersweep: () => usersView(), credits: () => creditsView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   $("#backup")?.classList.remove("bk-single");

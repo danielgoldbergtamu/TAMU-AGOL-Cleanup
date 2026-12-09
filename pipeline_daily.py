@@ -14,6 +14,9 @@ Steps, each its own process (DuckDB has one writer at a time; each step opens th
   3b. dependencies     what every item depends on, org-wide, for the delete gate (tools/item_dependencies.py): only new
                        and changed items, at most AGOL_DEPS_MINUTES (default 90) a run; the first full build (about 10
                        hours) spreads over about a week, maps and apps first (kubernetes-config#279)
+  3c. credits          the credit balance, each account's use per day and service, and the credit reports
+                       (tools/credits.py, kubernetes-config#312); at most AGOL_CREDITS_MINUTES (default 20) filling
+                       earlier days; a failure is logged and the run goes on
   4. delete status     a DRY RUN only: projected statuses, nothing saved (TAMU_AGOL_DeleteStatus.py --dry-run)
   5. removal summary   counts and review lists (tools/removal_summary.py)
   6. snapshot          one row per member for this report date (dashboard/build_dashboard_data.py); a rerun on the
@@ -290,6 +293,12 @@ def main():
             step("catalog", catalog, run)
             # what every item depends on (kubernetes-config#279): only new and changed items, capped per run
             step("dependencies", ["tools/item_dependencies.py", "--max-minutes", os.environ.get("AGOL_DEPS_MINUTES") or "90"], run, show=True)
+            # credits (kubernetes-config#312): the balance, each account's use per day, the credit reports. Its failure
+            # does not stop the run: nothing after it reads these tables
+            try:
+                step("credits", ["tools/credits.py"], run, show=True)
+            except RuntimeError as e:
+                print(f"  credits: failed, the run goes on ({str(e).splitlines()[0]})", flush=True)
 
             step("deletestatus", ["TAMU_AGOL_DeleteStatus.py", "--dry-run"], run)
             changes = os.path.join(run.dir, "deletestatus-dryrun", "DeleteStatus_changes.csv")

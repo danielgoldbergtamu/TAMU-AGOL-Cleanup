@@ -991,6 +991,88 @@ def sweep_items(c, named, key):
             **lookups(c, [x["owner"] for x in items])}
 
 
+# Credits (kubernetes-config#312; Dan, 9 December 2026: "track the credit usage and remaining balance over time"). Feature
+# storage is charged at 2.4 credits per 10 MB a month; a month here is 365/12 days.
+FEATURE_CREDITS_PER_MB_MONTH = 0.24
+
+
+def credits(c, named):
+    """The balance over time, the use per day (storage and transactions), per month and service, the accounts using the
+    most transaction credits, each account's feature storage now as credits a month (the item history, scaled to what
+    was billed), the storage that went, by month and account, and the credit reports against the daily use."""
+    if not named:
+        return None
+    out = {"edition": "full", "balance": [], "daily": [], "monthly": [], "accounts": [], "storage": [], "gone": [],
+           "gone_owners": [], "reports": [], "rate": None}
+    if has(c, "CREDITS_Balance"):
+        out["balance"] = rows(c, """SELECT CAST(taken_at AS text) AS at, available_credits AS credits, license_type,
+            CAST(license_expires AS date) AS expires FROM credits_balance ORDER BY taken_at""")
+    if has(c, "CREDITS_UsageKind"):
+        out["daily"] = rows(c, """SELECT CAST(day AS text) AS day,
+                COALESCE(SUM(credits) FILTER (WHERE etype = 'stg'), 0) AS storage,
+                COALESCE(SUM(credits) FILTER (WHERE etype <> 'stg'), 0) AS transactions
+            FROM credits_usagekind GROUP BY day ORDER BY day""")
+        last = one(c, "SELECT MAX(day) FROM credits_usagekind")[0]
+        if last:
+            r = one(c, """SELECT COALESCE(SUM(credits), 0), COUNT(DISTINCT day) FROM credits_usagekind
+                WHERE day > CAST(%s AS date) - 30""", [last])
+            out["rate"] = {"last_day": str(last), "days": r[1], "per_day": float(r[0]) / r[1] if r[1] else None}
+        out["accounts"] = rows(c, """WITH m AS (SELECT MAX(day) AS last FROM credits_usagekind)
+            SELECT u.username,
+                   SUM(u.credits) FILTER (WHERE u.day > m.last - 30) AS d30,
+                   SUM(u.credits) FILTER (WHERE u.day > m.last - 365) AS d365,
+                   SUM(u.credits) AS total, MIN(u.day) AS first_day, MAX(u.day) AS last_day
+            FROM credits_usagekind u CROSS JOIN m
+            WHERE u.etype <> 'stg' AND u.username <> ''
+            GROUP BY u.username ORDER BY total DESC, u.username LIMIT 300""")
+        for a in out["accounts"]:
+            a["first_day"], a["last_day"] = str(a["first_day"]), str(a["last_day"])
+    if has(c, "CREDITS_Usage"):
+        out["monthly"] = rows(c, """SELECT to_char(day, 'YYYY-MM') AS month, stype, SUM(credits) AS credits, COUNT(DISTINCT day) AS days
+            FROM credits_usage GROUP BY 1, 2 ORDER BY 1, 2""")
+    if has(c, "HIST_OrganizationItems"):
+        # each item's newest row; the items in the newest snapshot are here now, the rest went on their last day seen
+        last_rows = """(SELECT DISTINCT ON ("item id") "item id" AS item_id, owner, "feature storage size" AS fs_mb,
+                        "file storage size" AS file_mb, last_seen FROM hist_organizationitems ORDER BY "item id", last_seen DESC)"""
+        newest = one(c, "SELECT MAX(last_seen) FROM hist_organizationitems")[0]
+        total_mb = one(c, f"SELECT COALESCE(SUM(fs_mb), 0) FROM {last_rows} l WHERE last_seen = %s", [newest])[0] if newest else 0
+        scale = None
+        if has(c, "CREDITS_Usage") and total_mb:
+            billed = one(c, """SELECT SUM(credits) / COUNT(DISTINCT day) FROM credits_usage
+                WHERE stype = 'features' AND username = '' AND day > (SELECT MAX(day) FROM credits_usage) - 7""")[0]
+            if billed:
+                scale = float(billed) * 365 / 12 / (float(total_mb) * FEATURE_CREDITS_PER_MB_MONTH)
+        out["storage_scale"] = scale
+        out["storage_total_mb"] = float(total_mb or 0)
+        out["storage_as_of"] = str(newest or "")
+        out["storage"] = rows(c, f"""SELECT owner, COUNT(*) AS items, SUM(fs_mb) AS feature_mb, SUM(file_mb) AS file_mb
+            FROM {last_rows} l WHERE last_seen = %s GROUP BY owner HAVING SUM(fs_mb) > 0
+            ORDER BY feature_mb DESC, owner LIMIT 300""", [newest]) if newest else []
+        out["gone"] = rows(c, f"""SELECT to_char(last_seen, 'YYYY-MM') AS month, COUNT(*) AS items, COUNT(DISTINCT owner) AS owners,
+                COALESCE(SUM(fs_mb), 0) AS feature_mb, COALESCE(SUM(file_mb), 0) AS file_mb
+            FROM {last_rows} l WHERE last_seen < %s GROUP BY 1 ORDER BY 1""", [newest]) if newest else []
+        out["gone_owners"] = rows(c, f"""SELECT owner, to_char(last_seen, 'YYYY-MM') AS month, COUNT(*) AS items,
+                COALESCE(SUM(fs_mb), 0) AS feature_mb, COALESCE(SUM(file_mb), 0) AS file_mb,
+                CAST(MIN(last_seen) AS text) AS first_gone, CAST(MAX(last_seen) AS text) AS last_gone
+            FROM {last_rows} l WHERE last_seen < %s GROUP BY 1, 2 HAVING COALESCE(SUM(fs_mb), 0) + COALESCE(SUM(file_mb), 0) > 0
+            ORDER BY feature_mb DESC, owner, month LIMIT 300""", [newest]) if newest else []
+    if has(c, "CREDITS_Report"):
+        usage = "credits_usagekind" if has(c, "CREDITS_UsageKind") else None
+        out["reports"] = rows(c, f"""WITH t AS (SELECT item_id, SUM(credits) AS total,
+                    SUM(credits) FILTER (WHERE service LIKE '%%Storage%%') AS storage FROM credits_reportusage GROUP BY 1)
+                {", u AS (SELECT day, SUM(credits) AS c, COUNT(*) AS n FROM credits_usagekind GROUP BY 1), d AS (SELECT day FROM credits_usagedays)" if usage else ""}
+            SELECT r.item_id, r.title, r.kind, CAST(r.period_start AS date) AS period_start, CAST(r.period_end AS date) AS period_end,
+                   r.generated, t.total, t.storage
+                   {", SUM(u.c) AS usage_total, COUNT(d.day) AS usage_days" if usage else ", NULL AS usage_total, 0 AS usage_days"}
+            FROM credits_report r JOIN t USING (item_id)
+            {"LEFT JOIN d ON d.day BETWEEN CAST(r.period_start AS date) AND CAST(r.period_end AS date) LEFT JOIN u ON u.day = d.day" if usage else ""}
+            GROUP BY r.item_id, r.title, r.kind, r.period_start, r.period_end, r.generated, t.total, t.storage
+            ORDER BY r.period_start, r.kind, r.item_id""")
+        for r_ in out["reports"]:
+            r_["period_start"], r_["period_end"] = str(r_["period_start"]), str(r_["period_end"])
+    return out
+
+
 VIEWS = {"dependencies": dependencies, "sweep": sweep, "removals_done": removals_done, "students": students, "base": base,
-         "overview": overview, "history": history, "people": people, "review": review, "backup": backup}
+         "overview": overview, "history": history, "people": people, "review": review, "backup": backup, "credits": credits}
 KEYED_VIEWS = {"account": account, "group": group, "scope": scope, "sweep_items": sweep_items}
