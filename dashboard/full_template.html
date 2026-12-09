@@ -1449,8 +1449,9 @@ var sweepAt = 0;   // var: the live push may call sweepView before this line has
 // where the sweep is in going through them, from the same tables as the item sweeps (asked for once, apiData).
 async function usersView() {
   sweepLive();
-  if (Date.now() - sweepAt > SWEEP_FRESH_MS) { delete viewCache.sweep; sweepAt = Date.now(); }
-  const X = await apiData("sweep");
+  const fresh = Date.now() - sweepAt > SWEEP_FRESH_MS;
+  if (fresh) sweepAt = Date.now();
+  const X = await apiData("sweep", fresh);
   if (!X) { $("#sw-acct").innerHTML = '<p class="note">The sweep\'s results could not be loaded.</p>'; return; }
   const Q = X.queue;
   const A = X.accounts;
@@ -1474,8 +1475,9 @@ async function sweepView(open) {
   if (open) return sweepDetail(open);
   $("#sw-detail").hidden = true;
   sweepLive();
-  if (Date.now() - sweepAt > SWEEP_FRESH_MS) { delete viewCache.sweep; sweepAt = Date.now(); }
-  const X = await apiData("sweep");
+  const fresh = Date.now() - sweepAt > SWEEP_FRESH_MS;
+  if (fresh) sweepAt = Date.now();
+  const X = await apiData("sweep", fresh);
   if (!X) { $("#sw-tiles").innerHTML = '<p class="note">The sweep\'s results could not be loaded.</p>'; return; }
   const T = X.totals || {}, Q = X.queue, a = (k, s_) => `<a href="#sw:all:${k}">${s_}</a>`;
   $("#sw-tiles").innerHTML = [["Items checked", n(T.checked || 0), `${n(T.owners || 0)} owners`], ["Passed", n(T.passed || 0), pct(T.passed, T.checked)],
@@ -1631,19 +1633,22 @@ function currentTiles(el, C, inUnit) {
 /* Views served from the database (21 October 2026): on the website, a view asks /api/v1/<view> for its data, which
    the site computes from its read-only copy of the database. Opened as a file, or if the site cannot answer, the view
    uses the data built into this page. Each view is asked for once per page load. */
-const SERVED = location.protocol.startsWith("http"), viewCache = {}, viewStatus = {};
-async function apiData(path) {   // the site's answer, or null (opened as a file, not found, or the site cannot answer)
-  if (!(path in viewCache)) {
-    viewCache[path] = null;
-    if (SERVED) {
-      try {
-        const res = await fetch(`/api/v1/${path}?edition=${D.edition}`, { credentials: "same-origin", headers: { Accept: "application/json" } });
-        viewStatus[path] = res.status;
-        if (res.ok) viewCache[path] = { ...(await res.json()), source: "database" };
-      } catch (e) { /* use the built-in data */ }
-    }
-  }
-  return viewCache[path];
+const SERVED = location.protocol.startsWith("http"), viewCache = {}, viewStatus = {}, viewAsking = {};
+// The site's answer, or null (opened as a file, or the site has never answered). fresh: ask again, but keep showing the
+// last answer until the new one arrives, and keep it if the new one fails: the figures on a page never vanish while it is
+// asked again (Dan, 9 December 2026: "I don't want to have any times when I see the data vanish"). Callers asking for
+// the same thing at once share one request.
+async function apiData(path, fresh) {
+  if (viewCache[path] && !fresh) return viewCache[path];
+  if (SERVED && !viewAsking[path]) viewAsking[path] = (async () => {
+    try {
+      const res = await fetch(`/api/v1/${path}?edition=${D.edition}`, { credentials: "same-origin", headers: { Accept: "application/json" } });
+      viewStatus[path] = res.status;
+      if (res.ok) viewCache[path] = { ...(await res.json()), source: "database" };
+    } catch (e) { /* the last answer stays */ }
+  })().finally(() => { delete viewAsking[path]; });
+  if (viewAsking[path]) await viewAsking[path];
+  return viewCache[path] || null;
 }
 function adopt(X) {   // the names, ArcGIS-login owners and people that came with an answer, for who()
   if (X) for (const k of ["names", "accounts", "person_of", "person_n", "places", "lifeboat", "held"]) if (X[k]) D[k] = Object.assign(D[k] || {}, X[k]);
