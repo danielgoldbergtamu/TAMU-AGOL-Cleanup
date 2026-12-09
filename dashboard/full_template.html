@@ -287,8 +287,9 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
 
 <section class="panel stack" id="usersweep">
   <div class="card"><h2>User sweeps</h2>
-    <p class="lede">First the sweep goes through the accounts, one batch of 25 at a time: every account that is not current and owns
-      content, longest since its last sign-in first, the order they would be removed in. For each account it checks every item and
+    <p class="lede">First the sweep goes through every account in the organization, one batch of 25 at a time: those not current
+      that own content first, in the order they would be removed, then current accounts that own content, then accounts that own
+      none; in each, the longest since its last sign-in first. For each account it checks every item and
       group it owns, and whether the account itself is in the Lifeboat. An account is complete when the account, all of its items and
       all of its groups are there. After the last account it goes year by year, then begins the accounts again, checking only what
       changed. A restart (after a stall, or a new version) begins the accounts again from the first.</p>

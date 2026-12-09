@@ -5,11 +5,13 @@ sharing, groups and their members, and what it uses and what uses it (docs/remov
 decided (7 December 2026) that this runs on the cluster, continuously, until every item has been checked, and then
 keeps going on the items that change (docs/backup-check-plan.md, "Checking every year").
 
-Each pass first goes through the owners in the order they will be removed (Dan, 7 December 2026: "start with the
-oldest users first since that is the order we will be deleting from"; 1A, 2A): with --owner-order, every account the
-site classifies as not current (no current affiliation, or not in Entra) that owns content, the longest since its last
-sign-in first (never signed in before all), a batch at a time, every item of theirs created in the restored years, each
-batch handed over as it finishes. Then the years: the reviewed restored years first, oldest first, then every other year from
+Each pass first goes through the accounts, a batch at a time, every item of theirs created in the restored years, each
+batch handed over as it finishes. With --owner-order, every account in the organization (Dan, 9 December 2026: "Our
+sweeps for data and users should be running against all users in the site", 1A), in three groups: first the accounts
+the site classifies as not current (no current affiliation, or not in Entra) that own content, in the order they will be
+removed (Dan, 7 December 2026: "start with the oldest users first since that is the order we will be deleting from");
+then the current accounts that own content; then every account that owns none (only the account and its groups are
+checked). Within each group the longest since its last sign-in first (never signed in before all). Then the years: the reviewed restored years first, oldest first, then every other year from
 --first-year to this year (their results are recorded, but those items are never offered for deletion). For each
 year it runs tools/lifeboat_check.py, which checks only the items never checked, changed since their last check, or
 checked by an older CHECK_VERSION, and saves every result as it goes (a stopped sweep loses nothing). Each year's
@@ -66,16 +68,18 @@ OWNER_BATCH = 25   # accounts per check run: one search, and results handed over
 
 
 def owner_order():
-    """The accounts to check first, in removal order, from Postgres (the PG* variables; phase 6 of
-    kubernetes-config#289, D-0184): not current, owning content, the longest since their last sign-in first, never
-    signed in before all."""
+    """Every account, in the order to check them, from Postgres (the PG* variables; phase 6 of kubernetes-config#289,
+    D-0184): not current with content (the removal order), then current with content, then those with none; within
+    each, the longest since their last sign-in first, never signed in before all. Returns (accounts, counts by group)."""
     import psycopg
     with psycopg.connect("", connect_timeout=10, application_name="agol sweep owner order",
                          options="-c default_transaction_read_only=on") as c:
-        return [u for (u,) in c.execute("""SELECT "user" FROM public.dash_account
-            WHERE classification <> 'current' AND COALESCE(items, 0) > 0
-            ORDER BY (CASE WHEN last_login ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN CAST(left(last_login, 10) AS date) END)
-                     ASC NULLS FIRST, lower("user")""").fetchall()]
+        rows = c.execute("""SELECT "user", CASE WHEN COALESCE(items, 0) = 0 THEN 2 WHEN classification = 'current' THEN 1 ELSE 0 END AS grp
+            FROM public.dash_account
+            ORDER BY grp, (CASE WHEN last_login ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN CAST(left(last_login, 10) AS date) END)
+                     ASC NULLS FIRST, lower("user")""").fetchall()
+    counts = [sum(1 for _, g in rows if g == k) for k in (0, 1, 2)]
+    return [u for u, _ in rows], counts
 
 
 def unhanded_runs(db_path):
@@ -192,7 +196,7 @@ def main(argv=None):
     ap.add_argument("--retry-minutes", type=float, default=15, help="wait after a year that failed")
     ap.add_argument("--keep-days", type=int, default=14, help="handed-over files kept in the inbox")
     ap.add_argument("--once", action="store_true", help="one pass, then stop")
-    ap.add_argument("--owner-order", action="store_true", help="check the accounts not current first, longest since "
+    ap.add_argument("--owner-order", action="store_true", help="check every account first, the not current ones first, longest since "
                                                                 "their last sign-in first (read from Postgres)")
     args = ap.parse_args(argv)
     os.makedirs(args.inbox, exist_ok=True)
@@ -210,11 +214,12 @@ def main(argv=None):
         restored = sorted({y for y, _, _ in lifeboat_export.restored_years(args.restored_years)})
         if args.owner_order and restored:
             try:
-                owners = owner_order()
+                owners, counts = owner_order()
             except Exception:
-                owners = []
+                owners, counts = [], [0, 0, 0]
                 log(f"owner order: could not be read, years only this pass:\n{traceback.format_exc()}")
-            log(f"owner order: {len(owners)} accounts not current with content, {restored[0]} to {restored[-1]}")
+            log(f"owner order: {len(owners)} accounts ({counts[0]} not current with content, {counts[1]} current with content, "
+                f"{counts[2]} with none), {restored[0]} to {restored[-1]}")
             for b in range(0, len(owners), OWNER_BATCH):
                 batch = owners[b:b + OWNER_BATCH]
                 try:
