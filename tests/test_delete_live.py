@@ -13,7 +13,8 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, "tools")]
 import delete_ledger  # noqa: E402
 import delete_live  # noqa: E402
 
-NOW = datetime.datetime(2026, 12, 8, 9, 0)
+# today, not a fixed date: delete_live stamps each action (acted_at) with the clock, and the waits are counted from it
+NOW = datetime.datetime.combine(datetime.date.today(), datetime.time(9, 0))
 TODAY = NOW.date()
 OLD = "2019-05-01"
 
@@ -219,7 +220,7 @@ def main():
     fake.items["c1"]["access"] = "org"
     serve_today(TODAY + datetime.timedelta(days=8))
     r = again(8)
-    assert r[("b1", "live")][0] == "deleted"
+    assert r[("b1", "live")][0] == "deleted", r[("b1", "live")]
     assert r[("c1", "live")][0] == "skipped" and "shared again" in r[("c1", "live")][2]
     assert r[("a1", "live")][0] == "gone"
 

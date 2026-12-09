@@ -20,8 +20,8 @@ When a whole pass checks nothing new, it waits --idle-hours before the next. A f
 in the next pass, after a pause.
 
 Reads only, from ArcGIS Online and the Lifeboat (both accounts checked read-only before each year's run). Writes
-only its own database (--db) and the inbox. Deletes nothing anywhere, except its own handed-over files older than
---keep-days in the inbox (taken long since by the daily run).
+only its own database (--db) and the inbox. Deletes nothing anywhere, except its own handed-over files in the inbox once
+the daily run has taken them in (recorded in Postgres, public._meta), or older than --keep-days.
 
     python tools/lifeboat_sweep.py --db /work/lifeboat-check.duckdb --inbox /handover \
         --restored-years /config/lifeboat_restored_years.csv
@@ -96,6 +96,9 @@ def hand_over(args, label):
     runs = unhanded_runs(args.db)
     if not runs:
         return
+    removed = prune(args.inbox, args.keep_days)
+    if removed:
+        log(f"inbox: {removed} file(s) removed (taken in by the daily run, or older than {args.keep_days} days)")
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     out = os.path.join(args.inbox, f"lifeboat-sweep_{stamp}_{label}.duckdb")
     lifeboat_export.main(["--db", args.db, "--restored-years", args.restored_years, "--run-id", ",".join(runs), "--out", out])
@@ -139,12 +142,41 @@ def to_postgres(args, now=False):
         + (f"; FAILED: {'; '.join(r['failed'])}" if r["failed"] else ""))
 
 
-def prune(inbox, keep_days):
-    """The sweep's own handed-over files older than keep_days (the daily run took them long ago)."""
-    cutoff = time.time() - keep_days * 86400
+def taken_in():
+    """The inbox files the daily run has taken in, by name: its record, copied to Postgres (public._meta). Empty when
+    Postgres is not configured or cannot be read (then only --keep-days prunes)."""
+    if not agol_pg.configured():
+        return set()
+    try:
+        import psycopg
+        with psycopg.connect("", connect_timeout=10, application_name="agol sweep prune",
+                             options="-c default_transaction_read_only=on") as c:
+            rows = c.execute("SELECT value FROM public._meta WHERE key LIKE %s", ["lifeboat_ingested:%"]).fetchall()
+    except Exception as e:
+        log(f"prune: could not read what the daily run has taken in ({e.__class__.__name__}); by age only")
+        return set()
+    return {os.path.basename(v.split(" at ")[0]) for (v,) in rows if v}
+
+
+# 9 December 2026: the inbox is a 1 GiB disk, and with 25-owner batches the sweep hands over about 190 files a day
+# (2.7 MB each, 0.5 GB a day), so 14 days of files filled it in under two days and the hand-over failed with
+# "No space left on device". A file the daily run has taken in is not needed again; one it has not is kept for
+# keep_days. Pruned before every hand-over, not only at the end of a pass (which a stall restart never reaches).
+def prune(inbox, keep_days, taken=None):
+    """The sweep's own handed-over files the daily run has taken in, or older than keep_days, and any part-written
+    file over an hour old (a hand-over that failed part way). Returns the number removed."""
+    taken = taken_in() if taken is None else taken
+    now = time.time()
+    removed = 0
     for f in glob.glob(os.path.join(inbox, "lifeboat-sweep_*.duckdb")):
-        if os.path.getmtime(f) < cutoff:
+        if os.path.basename(f) in taken or os.path.getmtime(f) < now - keep_days * 86400:
             os.remove(f)
+            removed += 1
+    for f in glob.glob(os.path.join(inbox, "lifeboat-sweep_*.duckdb.part")):
+        if os.path.getmtime(f) < now - 3600:
+            os.remove(f)
+            removed += 1
+    return removed
 
 
 def main(argv=None):
