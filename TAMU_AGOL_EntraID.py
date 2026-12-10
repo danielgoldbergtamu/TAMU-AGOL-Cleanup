@@ -521,6 +521,11 @@ def main():
     parser.add_argument("--workers", type=int, default=4, help="batches in flight at once")
     parser.add_argument("--no-history", action="store_true", help="do not update HIST_Supervisors")
     parser.add_argument("--sign-in", action="store_true", help="sign in in the browser even if a saved sign-in works")
+    # 10 December 2026: the sign-in asked for an administrator's approval of GroupMember.Read.All, approved on 7 December.
+    # Without it, memberOf still gives each group's id (as before 7 December), so the statuses are unchanged; only the
+    # group names are missing, and the names already recorded stay in HIST_EntraGroupNames
+    parser.add_argument("--no-group-names", action="store_true",
+                        help="sign in with User.Read.All only: group ids but not their names (no GroupMember.Read.All)")
     args = parser.parse_args()
 
     tenant, client_id = os.getenv("ENTRA_TENANT"), os.getenv("ENTRA_CLIENT_ID")
@@ -536,6 +541,10 @@ def main():
     print(f"{len(members)} members to look up.")
 
     auth = GraphAuth(tenant, client_id)
+    if args.no_group_names:
+        global SCOPES
+        SCOPES = "https://graph.microsoft.com/User.Read.All offline_access"
+        print("Without group names (--no-group-names): User.Read.All only.", flush=True)
     auth.sign_in(fresh=args.sign_in)
     started = time.time()
 
