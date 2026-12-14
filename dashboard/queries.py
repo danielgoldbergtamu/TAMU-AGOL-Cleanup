@@ -1073,6 +1073,149 @@ def credits(c, named):
     return out
 
 
+
+# Plan a set (kubernetes-config#331; Dan, 14 December 2026: "a way to show the users who are proposed to be removed from
+# this test as well as their number of items and the data volumes for each, with a way to select/configure who will be
+# removed per test ... basically - what if tests", then "1a"). The page works out what-if sets from this, in the browser;
+# the set it builds goes to the delete batch, and from there through the ledger, the dry run and the maintainer's go-ahead.
+PLAN_LONG_GONE_YEARS = 3            # tools/delete_live.LONG_GONE_YEARS
+PLAN_TAMU_DOMAINS = ("tamu.edu", "tamus.edu")
+FEATURE_CREDITS_PER_MB_MONTH = 0.24   # 2.4 credits per 10 MB a month (tools/credits.py)
+FILE_CREDITS_PER_GB_MONTH = 1.2       # file storage: 1.2 credits per GB a month
+
+
+def _tamu(a):
+    d = (a or "").strip().lower().rsplit("@", 1)[-1]
+    return any(d == t or d.endswith("." + t) for t in PLAN_TAMU_DOMAINS)
+
+
+def _plan_item_sql(c, where):
+    """Each item of an account that is not current, with what decides whether it can go in a set: its backup, whether
+    an item of a current owner uses it (the org-wide item dependencies), and the groups it is shared with."""
+    return f"""
+        WITH lb AS {latest_check(c)},
+        cur AS (SELECT key FROM dash_account WHERE classification = 'current'),
+        used AS (SELECT DISTINCT d.depends_on AS item_id FROM agol_itemdeps d
+                 JOIN dash_item u ON u.item_id = d.item_id JOIN cur ON cur.key = u.key)
+        SELECT i.item_id, i.key, i.title, i.item_type, CAST(EXTRACT(YEAR FROM i.created) AS integer) AS year,
+               CAST(i.created AS text) AS created, CAST(i.last_viewed AS text) AS last_viewed,
+               COALESCE(i.feature_gb, 0) AS feature_gb, COALESCE(i.file_gb, 0) AS file_gb, i.share,
+               CASE WHEN lb.item_id IS NULL THEN 'not checked' WHEN lb.passed THEN 'confirmed'
+                    WHEN lb.found = false THEN 'missing' ELSE 'failed' END AS backup,
+               used.item_id IS NOT NULL AS used_by_current, lb.group_ids
+        FROM dash_item i JOIN dash_account a ON a.key = i.key
+        LEFT JOIN lb ON lb.item_id = i.item_id
+        LEFT JOIN used ON used.item_id = i.item_id
+        WHERE a.classification <> 'current' AND {where}
+        ORDER BY i.key, i.item_id"""
+
+
+def _plan_current_groups(c):
+    """The groups with at least one current member, from each group's newest read."""
+    if not has(c, "AGOL_Group"):
+        return set()
+    cur = {(u or "").strip().lower() for (u,) in fetch(c, "SELECT \"user\" FROM dash_account WHERE classification = 'current'")}
+    out = set()
+    for gid, members in fetch(c, "SELECT DISTINCT ON (group_id) group_id, members FROM agol_group ORDER BY group_id, read_at DESC"):
+        if any((m or "").strip().lower() in cur for m in (json.loads(members or "null") or [])):
+            out.add(gid)
+    return out
+
+
+def _plan_reason(it, cur_groups):
+    """Why an item cannot go in a set, or "" (the year is the page's choice)."""
+    if it["backup"] != "confirmed":
+        return "backup " + it["backup"]
+    if it["used_by_current"]:
+        return "used by a current owner's item"
+    if any(g in cur_groups for g in (json.loads(it["group_ids"] or "null") or [])):
+        return "shared with a group that has a current member"
+    return ""
+
+
+def plan(c, named):
+    """Every account that is not current and owns content, with the tests of the unreachable-owner path
+    (tools/delete_live.unreachable, as the site can see them) and its items summed by creation year and by whether they
+    can go in a set. The page filters and sums these as the maintainer changes the settings."""
+    if not named or not has(c, "DASH_Account") or not has(c, "DASH_Item"):
+        return None
+    today = datetime.date.today()
+    try:
+        floor = today.replace(year=today.year - PLAN_LONG_GONE_YEARS)
+    except ValueError:
+        floor = today.replace(year=today.year - PLAN_LONG_GONE_YEARS, day=28)
+    supervised = set()
+    if has(c, "HIST_Supervisors"):
+        supervised = {(u or "").strip().lower() for (u,) in fetch(c, "SELECT DISTINCT useremail FROM hist_supervisors "
+                                                                     "WHERE COALESCE(TRIM(manageremail), '') <> ''")}
+    checks = {}
+    if has(c, "LIFEBOAT_AccountCheck"):
+        for a, ok, at in fetch(c, f"SELECT lower(account), complete, CAST(verified_at AS text) FROM "
+                                  f"{both(c, 'lifeboat_accountcheck', 'lower(account)', 'verified_at')} x"):
+            checks[a] = (ok, at)
+    from entra_hold import held_accounts   # one rule, the same SQL on DuckDB and Postgres
+    held = held_accounts(c)
+    cur_groups = _plan_current_groups(c)
+    owners = {}
+    for a in rows(c, """SELECT key, "user", email, classification, status, supervisor, protected, role, last_login, joined,
+                               items, feature_gb, file_gb FROM dash_account
+                        WHERE classification <> 'current' AND COALESCE(items, 0) > 0 ORDER BY key"""):
+        k = (a["key"] or "").strip().lower()
+        addrs = sorted({norm(x) for x in (a["email"], a["user"]) if x and "@" in x})   # an SSO login keeps its _suffix, which norm() takes off
+        last = (a["last_login"] or "")[:10] or None
+        since = last or (a["joined"] or "")[:10] or None
+        ok_, at = checks.get(k, checks.get((a["user"] or "").lower(), (None, None)))
+        tests = {
+            "not_in_entra": a["classification"] == "not in Entra",
+            "no_supervisor": not (a["supervisor"] or "").strip() and not any(x in supervised for x in addrs),
+            "tamu_only": bool(addrs) and all(_tamu(x) for x in addrs),
+            "gone_3y": bool(since) and since <= floor.isoformat(),
+            "account_check": ok_ is True,
+        }
+        owners[k] = {"key": a["key"], "user": a["user"], "classification": a["classification"], "status": a["status"] or "",
+                     "role": a["role"] or "", "protected": a["protected"] or "", "held": held.get(k, ""),
+                     "last_login": last or "", "joined": (a["joined"] or "")[:10], "account_checked": at or "",
+                     "tests": tests, "buckets": {}}
+    for it in rows(c, _plan_item_sql(c, "COALESCE(a.items, 0) > 0")):
+        o = owners.get((it["key"] or "").strip().lower())
+        if not o:
+            continue
+        why = _plan_reason(it, cur_groups)
+        shared = 1 if it["share"] in ("org", "public") else 0
+        b = o["buckets"].setdefault((it["year"] or 0, why, shared), [0, 0.0, 0.0])
+        b[0] += 1
+        b[1] += float(it["feature_gb"] or 0)
+        b[2] += float(it["file_gb"] or 0)
+    out_owners = []
+    for o in owners.values():
+        o["buckets"] = [[y, why, sh, nn, round(f, 4), round(fi, 4)] for (y, why, sh), (nn, f, fi) in sorted(o["buckets"].items())]
+        out_owners.append(o)
+    years = {}
+    if has(c, "LIFEBOAT_RestoredYears"):
+        years = {int(y): w for y, w in fetch(c, "SELECT year, said_by FROM lifeboat_restoredyears "
+                                                "WHERE exported_at = (SELECT MAX(exported_at) FROM lifeboat_restoredyears)")}
+    monthly = None
+    if has(c, "CREDITS_UsageKind"):
+        monthly = (one(c, "SELECT SUM(credits) FROM credits_usagekind WHERE day > (SELECT MAX(day) FROM credits_usagekind) - 30") or [None])[0]
+    lookup = (one(c, "SELECT MAX(value) FROM _meta WHERE key LIKE 'entra_ingested:%%'") or [None])[0] if has(c, "_meta") else None
+    return {"edition": "full", "owners": out_owners, "restored_years": {str(k): v for k, v in sorted(years.items())},
+            "rates": {"feature_per_mb_month": FEATURE_CREDITS_PER_MB_MONTH, "file_per_gb_month": FILE_CREDITS_PER_GB_MONTH},
+            "monthly_credits": float(monthly) if monthly is not None else None, "long_gone_before": floor.isoformat(),
+            "entra_lookup": lookup}
+
+
+def plan_items(c, named, key):
+    """One owner's items as the planner sees them: each with why it cannot go in a set, or "" if it can."""
+    if not named or not has(c, "DASH_Item"):
+        return None
+    cur_groups = _plan_current_groups(c)
+    out = []
+    for it in rows(c, _plan_item_sql(c, "lower(i.key) = %s"), [str(key).strip().lower()]):
+        out.append({k: it[k] for k in ("item_id", "title", "item_type", "year", "created", "last_viewed", "feature_gb",
+                                       "file_gb", "share", "backup")} | {"why": _plan_reason(it, cur_groups)})
+    return {"edition": "full", "key": key, "items": out}
+
+
 VIEWS = {"dependencies": dependencies, "sweep": sweep, "removals_done": removals_done, "students": students, "base": base,
-         "overview": overview, "history": history, "people": people, "review": review, "backup": backup, "credits": credits}
-KEYED_VIEWS = {"account": account, "group": group, "scope": scope, "sweep_items": sweep_items}
+         "overview": overview, "history": history, "people": people, "review": review, "backup": backup, "credits": credits, "plan": plan}
+KEYED_VIEWS = {"account": account, "group": group, "scope": scope, "sweep_items": sweep_items, "plan_items": plan_items}

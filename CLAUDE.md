@@ -99,7 +99,7 @@ These come from the project's experience and are not optional:
 **How a set is run** (`tools/delete_live.py`, kubernetes-config#237; built 7 December 2026, not yet run). On the
 maintainer's workstation only, never from the cluster or the pipeline:
 
-1. The site's Delete batch page downloads the set file; `delete_ledger.py new-set` records it with its reason and approval.
+1. The site's Plan a set page (kubernetes-config#331) works out what-if sets of unreachable owners (years, supervisor, storage, credits a month) and adds the ticked owners' items to the delete batch, only owners passing every test; the Delete batch page downloads the set file, whose `# PROPOSED` line records the settings; `delete_ledger.py new-set` records it with its reason and approval.
 2. `delete_ledger.py dry-run` records what would happen, and which path each owner takes. Since phase 5
    (kubernetes-config#289, D-0182) the facts about accounts and items come from the cluster's Postgres, through a
    `kubectl port-forward` the tool opens itself (`--serve postgres`, the default). `--serve <file>` takes a DuckDB

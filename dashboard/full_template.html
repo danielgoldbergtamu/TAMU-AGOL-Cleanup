@@ -171,7 +171,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="navrow"><span class="navlabel">People</span><a href="#accounts">Accounts</a><a href="#users">Largest owners</a><a href="#people">Multi-Account Holders</a><a href="#students">Students</a><a href="#entragroups">Entra groups</a></div>
   <div class="navrow"><span class="navlabel">Content</span><a href="#content">Content</a><a href="#items">Largest layers</a></div>
   <div class="navrow"><span class="navlabel">Removal process</span><a href="#process">How removal works</a><a href="#tested">Cases tested</a></div>
-  <div class="navrow"><span class="navlabel">Removal</span><a href="#removals">Proposed removals</a><a href="#review">Review</a><a href="#batch">Delete batch</a><a href="#removed">Removals done</a></div>
+  <div class="navrow"><span class="navlabel">Removal</span><a href="#removals">Proposed removals</a><a href="#review">Review</a><a href="#plan">Plan a set</a><a href="#batch">Delete batch</a><a href="#removed">Removals done</a></div>
   <div class="navrow"><span class="navlabel">AGOL Backups</span><a href="#backup">Backup check</a><a href="#sweep">Item sweeps</a><a href="#usersweep">User sweeps</a></div>
   <div class="navrow"><span class="navlabel">Item dependencies</span><a href="#deps">Progress</a></div>
 </nav>
@@ -544,6 +544,37 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <div class="listbar"><button type="button" id="glist-prev">&lsaquo; Previous</button><button type="button" id="glist-next">Next &rsaquo;</button>
       <span class="note" id="glist-count"></span><a class="pill fbtn" id="glist-csv" href="#">Download CSV (all that match)</a></div>
     <div class="tw" id="glist-table"></div></div>
+</section>
+<section class="panel stack" id="plan">
+  <div class="card"><h2>Plan a set</h2>
+    <p class="lede">What-if sets for the next removal: change the settings, and the owners, their items, the storage and the
+      credits it would save are worked out again at once. Tick owners and add their items to the delete batch. <b>Nothing
+      here deletes anything.</b> The batch becomes a set file, recorded with its reason in the ledger, dry-run, and run only
+      on the maintainer's go-ahead in chat for that set.</p>
+    <p class="note">The tests are those of the unreachable-owner path (CLAUDE.md, "Deleting", rule 2) as far as the site can
+      see them: the delete tool checks every one again, reads each item from ArcGIS Online, and rechecks the Lifeboat. <b>Check
+      the dry run's path column:</b> an owner the tool puts on the normal path has their items made private (if their notice
+      is over), not deleted, so take such owners out of the set before the live run. Items in the recycle bin may still be
+      billed until it is emptied. Credits are this page's estimate: feature storage 2.4 credits per 10 MB a month, file storage
+      1.2 credits per GB a month.</p>
+    <p class="note" id="pl-asof"></p></div>
+  <div class="card"><h3>Settings</h3>
+    <div class="selform" id="pl-form">
+      <label>Owners <select id="pl-mode"><option value="unreachable">unreachable: every test passes</option><option value="notinentra">not in Entra, any test</option><option value="all">every owner not current</option></select></label>
+      <label>created from <select id="pl-from"></select></label>
+      <label>to <select id="pl-to"></select></label>
+      <label><input type="checkbox" id="pl-nosup" checked> skip owners with a supervisor on record</label>
+      <label><input type="checkbox" id="pl-noshare" checked> leave out items shared with the organization or the public</label>
+      <label>at least <input type="number" id="pl-min" min="0" step="1" value="0" style="width:6em"> MB per owner</label>
+      <label>items per run <input type="number" id="pl-cap" min="1" step="1" value="200" style="width:5em"></label>
+    </div>
+    <div class="selform"><label>Scenario <input type="text" id="pl-name" placeholder="name, e.g. 2010-2013 largest" style="width:18em"></label>
+      <button type="button" id="pl-save">Save scenario</button><span class="muted small">Saved in this browser, with the settings and the ticked owners.</span></div>
+    <div class="tw" id="pl-scen"></div></div>
+  <div class="card"><h3>This set</h3><div class="tiles" id="pl-tiles"></div>
+    <div class="selbar" id="pl-bar"></div></div>
+  <div class="card"><h3>Owners</h3><p class="note" id="pl-owners-note"></p><div class="tw tall" id="pl-owners"></div></div>
+  <div class="card" id="pl-items-block" hidden><h3 id="pl-items-h">Items</h3><p class="note">Each item, and why it is left out of the set, if it is. "In the set" follows the settings above.</p><div class="tw" id="pl-items"></div></div>
 </section>
 <section class="panel stack" id="batch">
   <div class="card"><h2>Delete batch</h2>
@@ -1048,9 +1079,10 @@ function batchCsv(kind, rows) {
   const made = new Date(), stamp = made.toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
   const q = v => { const s = String(v ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const head = kind === "items"
-    ? ["item_id", "title", "item_type", "owner", "owner_status", "backup_year", "feature_gb", "file_gb", "share", "standing", "lifeboat_backup", "lifeboat_checked", "from_page", "added_to_batch"]
+    ? ["item_id", "title", "item_type", "owner", "owner_status", "backup_year", "feature_gb", "file_gb", "share", "standing", "lifeboat_backup", "lifeboat_checked", "from_page", "plan", "added_to_batch"]
     : ["key", "user", "classification", "last_login", "items", "lb_items", "lb_backed", "feature_gb", "file_gb", "groups_owned", "protected", "from_page", "added_to_batch"];
-  const lines = [`# PROPOSED, not approved for deletion. Made ${made.toISOString()} on the AGOL Cleanup site from the delete batch: ${rows.length} ${kind}.`,
+  const chosen = [...new Set(rows.map(r => r.plan).filter(Boolean))];
+  const lines = [`# PROPOSED, not approved for deletion. Made ${made.toISOString()} on the AGOL Cleanup site from the delete batch: ${rows.length} ${kind}.` + (chosen.length ? ` Chosen on Plan a set with: ${chosen.join(" | ")}.` : ""),
     head.join(","), ...rows.map(r => head.map(k => q(r[k])).join(","))];
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([lines.join("\r\n") + "\r\n"], { type: "text/csv" }));
@@ -1099,6 +1131,164 @@ async function batchView() {
          { h: "Groups owned", n: 1, f: r => n(r.groups_owned || 0) }, { h: "Added", f: added }, { h: "", f: rm }], rows);
     $(`#batch-${kind}`).onclick = e => { const id = e.target?.dataset?.rm; if (!id) return; const x = batchGet(); delete x[kind][id]; batchPut(x); batchView(); };
   }
+}
+/* Plan a set (kubernetes-config#331; Dan, 14 December 2026: "a way to show the users who are proposed to be removed from
+   this test as well as their number of items and the data volumes for each, with a way to select/configure who will be
+   removed per test ... basically - what if tests", 1A). The site sends every owner who is not current, with the tests of
+   the unreachable-owner path and their items summed by year and by why they cannot go (the "plan" view); the settings,
+   the totals and the scenarios are worked out here. The ticked owners' items go to the delete batch; nothing is deleted. */
+const PL = { data: null, ticked: new Set(), shown: [], key: "agol-plan-scenarios" };
+const PL_TESTS = [["not_in_entra", "not in Entra"], ["no_supervisor", "no supervisor on record"], ["tamu_only", "only TAMU addresses"],
+  ["gone_3y", "no sign-in for 3 years"], ["account_check", "Lifeboat account check complete"]];
+function plSettings() {
+  return { mode: $("#pl-mode").value, from: +$("#pl-from").value, to: +$("#pl-to").value, nosup: $("#pl-nosup").checked,
+    noshare: $("#pl-noshare").checked, min: Math.max(0, +$("#pl-min").value || 0), cap: Math.max(1, +$("#pl-cap").value || 200) };
+}
+function plSetSettings(st) {
+  $("#pl-mode").value = st.mode; $("#pl-from").value = st.from; $("#pl-to").value = st.to; $("#pl-nosup").checked = st.nosup;
+  $("#pl-noshare").checked = st.noshare; $("#pl-min").value = st.min; $("#pl-cap").value = st.cap;
+}
+const plText = st => `${({ unreachable: "unreachable owners", notinentra: "not in Entra", all: "every owner not current" })[st.mode]}; created ${st.from}-${st.to}`
+  + `${st.nosup ? "; owners with a supervisor skipped" : ""}${st.noshare ? "; items shared with the organization or public left out" : ""}`
+  + `${st.min ? `; at least ${st.min} MB per owner` : ""}; ${st.cap} items per run`;
+// Why an item (or a bucket of items) is left out under these settings, or "" if it goes in the set.
+const plWhy = (st, year, why, shared) => why || (year < st.from || year > st.to ? "created outside the years chosen" : st.noshare && shared ? "shared with the organization or the public" : "");
+const plCredits = (fgb, figb) => fgb * 1024 * PL.data.rates.feature_per_mb_month + figb * PL.data.rates.file_per_gb_month;
+function plOwner(o, st) {
+  const r = { o, n: 0, f: 0, fi: 0, kept: {} };
+  for (const [y, why, sh, nn, fg, fig] of o.buckets) {
+    const w = plWhy(st, y, why, sh);
+    if (w) { r.kept[w] = (r.kept[w] || 0) + nn; continue; }
+    r.n += nn; r.f += fg; r.fi += fig;
+  }
+  r.credits = plCredits(r.f, r.fi);
+  r.fails = PL_TESTS.filter(([k]) => !o.tests[k]).map(([, l]) => l);
+  r.out = o.protected ? "protected" : o.held ? "held" : st.mode === "unreachable" && r.fails.length ? "fails a test"
+    : st.mode === "notinentra" && o.classification !== "not in Entra" ? "in Entra" : st.nosup && !o.tests.no_supervisor ? "has a supervisor"
+    : !r.n ? "nothing in the set" : (r.f + r.fi) * 1024 < st.min ? "under the minimum" : "";
+  return r;
+}
+function plTotals(rows) {
+  const t = rows.reduce((a, r) => ({ owners: a.owners + 1, n: a.n + r.n, f: a.f + r.f, fi: a.fi + r.fi }), { owners: 0, n: 0, f: 0, fi: 0 });
+  t.credits = plCredits(t.f, t.fi); return t;
+}
+const plTile = (l, v, nn) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`;
+function plTilesHtml(t, st, label) {
+  const m = PL.data.monthly_credits;
+  return [plTile(label, n(t.owners), `${n(t.n)} items`), plTile("Feature storage", gb(t.f), `file ${gb(t.fi)}`),
+    plTile("Credits saved a month", n(t.credits), m ? `${(100 * t.credits / m).toFixed(1)}% of the last 30 days' ${n(m)}` : "estimate; use not taken in yet"),
+    plTile("Runs needed", n(Math.ceil(t.n / st.cap)), `at ${n(st.cap)} items per run`)].join("");
+}
+function plDraw(totalsOnly) {   // totalsOnly: a tick changed; the table stays as it is sorted and filtered
+  const st = plSettings(), all = PL.data.owners.map(o => plOwner(o, st));
+  const shown = all.filter(r => !r.out).sort((a, b) => (b.f + b.fi) - (a.f + a.fi) || b.n - a.n || a.o.key.localeCompare(b.o.key));
+  PL.shown = shown;
+  for (const k of [...PL.ticked]) if (!shown.some(r => r.o.key === k)) PL.ticked.delete(k);   // a tick follows the settings
+  const ticked = shown.filter(r => PL.ticked.has(r.o.key)), t = plTotals(ticked), all_ = plTotals(shown);
+  $("#pl-tiles").innerHTML = plTilesHtml(t, st, "Owners ticked")
+    + `<p class="note" style="grid-column:1/-1">All ${n(all_.owners)} owners shown: ${n(all_.n)} items, feature ${gb(all_.f)}, file ${gb(all_.fi)}, about ${n(all_.credits)} credits a month.</p>`;
+  const out = {}; all.forEach(r => { if (r.out) out[r.out] = (out[r.out] || 0) + 1; });
+  const fails = {}; all.filter(r => r.out === "fails a test").forEach(r => r.fails.forEach(f => { fails[f] = (fails[f] || 0) + 1; }));
+  $("#pl-owners-note").innerHTML = `${n(shown.length)} owners match. Not shown: ${Object.entries(out).sort((a, b) => b[1] - a[1]).map(([w, k]) => `${n(k)} ${esc(w)}`).join(", ") || "none"}.`
+    + (Object.keys(fails).length ? ` Tests failed by those left out: ${Object.entries(fails).sort((a, b) => b[1] - a[1]).map(([w, k]) => `${esc(w)} ${n(k)}`).join(", ")}.` : "");
+  $("#pl-bar").innerHTML = `<button type="button" data-a="fill">Tick the largest owners for one run (${n(st.cap)} items)</button>`
+    + `<button type="button" data-a="all"${shown.length ? "" : " disabled"}>Tick all ${n(shown.length)}</button>`
+    + `<button type="button" data-a="clear"${ticked.length ? "" : " disabled"}>Clear ticks</button>`
+    + `<button type="button" data-a="add"${ticked.length ? "" : " disabled"}>Add the ticked owners' ${n(t.n)} items to the delete batch</button> <a href="#batch">Delete batch (${n(batchCount())})</a>`
+    + (st.mode !== "unreachable" ? `<p class="note">Only owners who pass every test go into the batch; the others are shown for the what-if only.</p>` : "");
+  const bar = $("#pl-bar");
+  bar.querySelector('[data-a="fill"]').onclick = () => { PL.ticked.clear(); let k = 0;
+    for (const r of shown) { if (k + r.n > st.cap) continue; PL.ticked.add(r.o.key); k += r.n; if (k >= st.cap) break; } plDraw(); };
+  bar.querySelector('[data-a="all"]').onclick = () => { shown.forEach(r => PL.ticked.add(r.o.key)); plDraw(); };
+  bar.querySelector('[data-a="clear"]').onclick = () => { PL.ticked.clear(); plDraw(); };
+  bar.querySelector('[data-a="add"]').onclick = () => plAdd(ticked, st);
+  if (totalsOnly) return;
+  const testCell = r => PL_TESTS.map(([k, l]) => `<span class="pill ${r.o.tests[k] ? "kept" : "listed-for-removal"}" title="${esc(l)}: ${r.o.tests[k] ? "passes" : "fails"}">${r.o.tests[k] ? "✓" : "✗"}</span>`).join(" ");
+  const keptCell = r => Object.entries(r.kept).map(([w, k]) => `${n(k)} ${esc(w)}`).join("<br>") || muted("none");
+  table("#pl-owners", [
+    { h: "", f: r => `<input type="checkbox" class="pl-tick" value="${esc(r.o.key)}"${PL.ticked.has(r.o.key) ? " checked" : ""} aria-label="Tick ${esc(r.o.user)}">` },
+    { h: "Owner", f: r => `${who(r.o.user, "", false)}<br><a href="#" class="small" data-pl="${esc(r.o.key)}">items</a>`, w: 1 },
+    { h: "Status", f: r => clsPill(r.o.classification) }, { h: "Tests", f: testCell },
+    { h: "In the set", n: 1, f: r => n(r.n) }, { h: "Left out", f: keptCell, w: 1 },
+    { h: "Feature", n: 1, f: r => (r.f * 1024).toFixed(1) + " MB" }, { h: "File", n: 1, f: r => (r.fi * 1024).toFixed(1) + " MB" },
+    { h: "Credits a month", n: 1, f: r => r.credits.toFixed(1) },
+    { h: "Last sign-in", f: r => r.o.last_login ? esc(r.o.last_login) : muted("never") }, { h: "Joined", f: r => esc(r.o.joined) }], shown);
+  const box = $("#pl-owners");
+  box.onchange = e => { const c = e.target.closest("input.pl-tick"); if (!c) return; c.checked ? PL.ticked.add(c.value) : PL.ticked.delete(c.value); plDraw(true); };
+  box.onclick = e => { const a = e.target.closest("a[data-pl]"); if (!a) return; e.preventDefault(); plItems(a.dataset.pl); };
+  plScenarios();
+}
+async function plItems(key) {
+  const st = plSettings(), r = PL.data.owners.find(o => o.key === key), X = await apiData(`plan_items/${encodeURIComponent(key)}`);
+  $("#pl-items-block").hidden = false;
+  $("#pl-items-h").innerHTML = `Items of ${who(r ? r.user : key, "", false)}`;
+  if (!X) { $("#pl-items").innerHTML = '<p class="note">The items could not be loaded.</p>'; return; }
+  table("#pl-items", [{ h: "Item", f: x => `${itemLink(x.item_id, x.title)}<br><span class="muted small">${esc(x.item_type)}</span>`, w: 1 },
+    { h: "In the set", f: x => { const w = plWhy(st, x.year || 0, x.why, ["org", "public"].includes(x.share)); return w ? pill("left out") + `<br><span class="muted small">${esc(w)}</span>` : pill("in the set"); } },
+    { h: "Backup", f: x => esc(x.backup) }, { h: "Shared", f: x => esc(x.share || "") }, { h: "Created", f: x => esc(x.created || "") },
+    { h: "Last viewed", f: x => esc(x.last_viewed || "") }, { h: "Feature", n: 1, f: x => (x.feature_gb * 1024).toFixed(1) + " MB" },
+    { h: "File", n: 1, f: x => (x.file_gb * 1024).toFixed(1) + " MB" }], X.items || []);
+  $("#pl-items-block").scrollIntoView();
+}
+async function plAdd(ticked, st) {
+  const label = ($("#pl-name").value.trim() ? `"${$("#pl-name").value.trim()}": ` : "") + plText(st), rows = [];
+  // only owners who pass every test of the unreachable path go in: the delete tool would put any other on the normal
+  // path, where an owner whose notice is over has their items made private, not deleted (the other settings are what-ifs)
+  const fail = r => r.o.protected ? "protected" : r.o.held ? "held" : r.fails.length ? "the owner fails a test of the unreachable path" : "";
+  for (const r of ticked) {
+    if (fail(r)) { rows.push({ _why: fail(r), item_id: "owner:" + r.o.key, owner: r.o.user }); continue; }
+    const X = await apiData(`plan_items/${encodeURIComponent(r.o.key)}`);
+    if (!X) { alert(`The items of ${r.o.user} could not be loaded; nothing was added.`); return; }
+    for (const x of X.items || []) if (!plWhy(st, x.year || 0, x.why, ["org", "public"].includes(x.share)))
+      rows.push({ item_id: x.item_id, title: x.title, item_type: x.item_type, owner: r.o.user, owner_status: r.o.classification,
+        backup_year: x.year, feature_gb: x.feature_gb, file_gb: x.file_gb, share: x.share, standing: "no current users",
+        lifeboat_backup: x.backup, lifeboat_checked: "", from_page: "Plan a set", plan: label });
+  }
+  const skipped = rows.filter(x => x._why);
+  batchAdd("items", rows.filter(x => !x._why), () => "", x => x);
+  if (skipped.length) alert(`Left out: ${skipped.length} owner${skipped.length === 1 ? "" : "s"} who ${skipped.length === 1 ? "fails" : "fail"} a test of the unreachable path, protected or held (${skipped.map(x => x.owner).join(", ")}).`);
+  plDraw();
+}
+function plScenGet() { try { return JSON.parse(localStorage.getItem(PL.key) || "[]"); } catch { return []; } }
+function plScenarios() {
+  const list = plScenGet();
+  if (!list.length) { $("#pl-scen").innerHTML = '<p class="note">No scenarios saved yet. Name the settings above and save them to compare.</p>'; return; }
+  const rows = list.map((sc, i) => { const sh = PL.data.owners.map(o => plOwner(o, sc.settings)).filter(r => !r.out);
+    const tk = sc.ticked && sc.ticked.length ? sh.filter(r => sc.ticked.includes(r.o.key)) : sh;
+    return { i, sc, t: plTotals(tk), all: !(sc.ticked && sc.ticked.length) }; });
+  table("#pl-scen", [{ h: "Scenario", f: x => `<b>${esc(x.sc.name)}</b><br><span class="muted small">${esc(plText(x.sc.settings))}</span>`, w: 1 },
+    { h: "Owners", n: 1, f: x => n(x.t.owners) + (x.all ? "" : ` <span class="muted small">ticked</span>`) }, { h: "Items", n: 1, f: x => n(x.t.n) },
+    { h: "Feature", n: 1, f: x => gb(x.t.f) }, { h: "File", n: 1, f: x => gb(x.t.fi) }, { h: "Credits a month", n: 1, f: x => n(x.t.credits) },
+    { h: "Runs", n: 1, f: x => n(Math.ceil(x.t.n / x.sc.settings.cap)) }, { h: "Saved", f: x => esc(String(x.sc.saved).slice(0, 16).replace("T", " ")) },
+    { h: "", f: x => `<button type="button" class="pill fbtn" data-load="${x.i}">load</button> <button type="button" class="pill fbtn" data-del="${x.i}">remove</button>` }], rows);
+  $("#pl-scen").onclick = e => {
+    const l = e.target?.dataset?.load, d = e.target?.dataset?.del, all = plScenGet();
+    if (l !== undefined) { const sc = all[+l]; plSetSettings(sc.settings); $("#pl-name").value = sc.name; PL.ticked = new Set(sc.ticked || []); plDraw(); }
+    if (d !== undefined && confirm(`Remove the scenario "${all[+d].name}"?`)) { all.splice(+d, 1); localStorage.setItem(PL.key, JSON.stringify(all)); plScenarios(); }
+  };
+}
+async function planView() {
+  if (!PL.data) {
+    $("#pl-tiles").innerHTML = '<p class="note">Loading every owner who is not current...</p>';
+    const X = await apiData("plan");
+    if (!X) { $("#pl-tiles").innerHTML = '<p class="note">The plan could not be loaded.</p>'; return; }
+    PL.data = X;
+    const yrs = new Set(); X.owners.forEach(o => o.buckets.forEach(b => { if (b[0]) yrs.add(b[0]); }));
+    const ys = [...yrs].sort((a, b) => a - b), rest = Object.keys(X.restored_years || {}).map(Number).sort((a, b) => a - b);
+    for (const id of ["#pl-from", "#pl-to"]) $(id).innerHTML = ys.map(y => `<option value="${y}">${y}${rest.includes(y) ? "" : " (not restored)"}</option>`).join("");
+    $("#pl-from").value = rest.length ? rest[0] : ys[0]; $("#pl-to").value = rest.length ? rest[rest.length - 1] : ys[ys.length - 1];
+    $("#pl-asof").innerHTML = `Entra lookup: ${esc(String(X.entra_lookup || "unknown").replace(/^.*AGOL_EntraID_Status_(\d{4})(\d\d)(\d\d)\.csv/, "$1-$2-$3"))}. `
+      + `"No sign-in for 3 years" means not since ${esc(X.long_gone_before)}. Restored years: ${esc(rest.join(", ") || "none")}.`;
+    $("#pl-form").onchange = () => plDraw();
+    $("#pl-min").oninput = $("#pl-cap").oninput = () => plDraw();
+    $("#pl-save").onclick = () => {
+      const name = $("#pl-name").value.trim(); if (!name) { alert("Name the scenario first."); return; }
+      const all = plScenGet().filter(sc => sc.name !== name);
+      all.push({ name, settings: plSettings(), ticked: [...PL.ticked], saved: new Date().toISOString() });
+      localStorage.setItem(PL.key, JSON.stringify(all)); plScenarios();
+    };
+  }
+  plDraw();
 }
 async function accountEvidence(user) {
   const block = $("#av-lb-block"); block.hidden = true;
@@ -1669,7 +1859,7 @@ function testedView() {
     { h: "Status", f: x => x.ok ? '<span class="bk-ok">passed</span>' : '<span class="muted">to test</span>' },
     { h: "Sets", f: x => (x.sets || []).map(id => `<a href="#set:${encodeURIComponent(id)}">${esc(id.replace("20261207-test-delete-", "test "))}</a>`).join("<br>") }], CASES);
 }
-const REDRAW = { deps: () => depsView(), sweep: () => sweepView(), usersweep: () => usersView(), credits: () => creditsView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
+const REDRAW = { deps: () => depsView(), sweep: () => sweepView(), usersweep: () => usersView(), credits: () => creditsView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), plan: () => planView(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   $("#backup")?.classList.remove("bk-single");
