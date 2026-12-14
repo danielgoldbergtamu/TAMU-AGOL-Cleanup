@@ -263,21 +263,17 @@ def dry_run_op(args, con, operation, kind, rows, protected, now, run_id):
 
 
 def path_of(kind, rows, serve, con, today):
-    """{owner (lower): (path, why not unreachable, 30-day notice over)} from the site's database and the newest Lifeboat account checks (the live run
-    decides again from ArcGIS Online and a fresh recheck)."""
+    """{owner (lower): (path, why not unreachable, 30-day notice over)} from the site's database (the live run decides
+    again from ArcGIS Online and a fresh Lifeboat recheck, item by item: D-0196)."""
     import delete_live
     facts = delete_live.facts_for(serve)
-    complete = {}
-    if con.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'LIFEBOAT_AccountCheck'").fetchone():
-        complete = {a.lower(): c for a, c in con.execute("SELECT account, complete FROM LIFEBOAT_AccountCheck "
-                                                         "QUALIFY ROW_NUMBER() OVER (PARTITION BY lower(account) ORDER BY verified_at DESC) = 1").fetchall()}
     owners = {(r.get("owner") if kind == "items" else r.get("user") or r.get("key") or "").strip().lower() for r in rows}
     owned = {}
     for i, w in facts.item_owner.items():
         owned.setdefault((w or "").lower(), []).append(i)
     out = {}
     for o in owners:
-        ok, why = delete_live.unreachable(o, facts, today, account_complete=complete.get(o))
+        ok, why = delete_live.unreachable(o, facts, today)
         if ok:
             mine = owned.get(o, [])
             deps = delete_live.current_dependents(mine, facts.item_groups, facts, deleting=mine)

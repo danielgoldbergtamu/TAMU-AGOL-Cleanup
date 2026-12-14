@@ -41,6 +41,7 @@ def serve_db(path):
     c.execute("INSERT INTO HIST_Supervisors VALUES ('sup@tamu.edu', 'boss@tamu.edu'), ('gone@tamu.edu', '')")  # made-up addresses: leak-check: allow
     c.execute("CREATE TABLE LIFEBOAT_Check (item_id VARCHAR, owner BOOLEAN, item_owner VARCHAR, detail VARCHAR, group_ids VARCHAR, checked_at TIMESTAMP)")
     c.execute("INSERT INTO LIFEBOAT_Check VALUES ('bossmap', true, 'boss', ?, '[]', ?)", [json.dumps({"depends_on": ["used1"]}), NOW])
+    c.execute("INSERT INTO LIFEBOAT_Check VALUES ('pv_view', false, 'gone_tamu', ?, '[]', ?)", [json.dumps({"depends_on": ["pv_src"]}), NOW])
     c.execute("CREATE TABLE AGOL_Group (group_id VARCHAR, members VARCHAR, read_at TIMESTAMP)")
     c.execute("INSERT INTO AGOL_Group VALUES ('g_cur', ?, ?)", [json.dumps(["boss", "gone_tamu"]), NOW])
     c.execute("CREATE TABLE _meta (key VARCHAR, value VARCHAR)")
@@ -161,14 +162,12 @@ def main():
     no_protected = lambda: {}  # noqa: E731
 
     # the path rule
-    assert delete_live.unreachable("gone_tamu", facts, TODAY, account_complete=True) == (True, [])
+    assert delete_live.unreachable("gone_tamu", facts, TODAY) == (True, [])
     for who, why in [("gone_gmail", "an address outside TAMU"), ("gone_sup", "a supervisor is on record"),
                      ("recent_tamu", "signed in or created within 3 years"), ("nca_tamu", "in Entra (no current affiliation)")]:
-        ok, w = delete_live.unreachable(who, facts, TODAY, account_complete=True)
+        ok, w = delete_live.unreachable(who, facts, TODAY)
         assert not ok and why in w, (who, w)
-    assert delete_live.unreachable("gone_tamu", facts, TODAY, account_complete=False)[1] == ["Lifeboat account check not complete"]
-    assert delete_live.unreachable("gone_tamu", facts, TODAY)[1] == ["Lifeboat account not checked"]
-    assert delete_live.unreachable("empty_tamu", facts, TODAY, account_complete=True)[0], "never signed in, created long ago"
+    assert delete_live.unreachable("empty_tamu", facts, TODAY)[0], "never signed in, created long ago"
     assert delete_live.current_dependents(["used1"], {}, facts) == ["used1 is used by bossmap, owned by a current member"]
     assert "current member" in delete_live.current_dependents(["x"], {"x": ["g_cur"]}, facts)[0]
 
@@ -241,6 +240,23 @@ def main():
     out = delete_live.run(sid, path, ledger, serve, sid, agol=fake3, now=NOW, protected=no_protected, out_dir=tmp, cap=2,
                           recheck=recheck_with({f"m{i}": True for i in range(5)}, {"gone_tamu": True}))
     assert [o["result"] for o in out].count("deleted") == 2 and [o["result"] for o in out].count("not reached") == 3
+
+    # D-0196 (14 December 2026): per item, not the whole account. With the account check not complete, a confirmed item
+    # still goes; an unconfirmed one stays, and so does a confirmed item it uses; an empty account is not removed
+    fake5 = Fake({"pv_src": item("gone_tamu"), "pv_view": item("gone_tamu"), "pv_solo": item("gone_tamu")},
+                 {"gone_tamu": user("gone_tamu", "gone@tamu.edu")})  # made-up addresses: leak-check: allow
+    sid, path = new_set(tmp, ledger, "peritem.csv", "item_id,owner,lifeboat_backup",
+                        ["pv_src,gone_tamu,confirmed", "pv_view,gone_tamu,confirmed", "pv_solo,gone_tamu,confirmed"])
+    r = results(delete_live.run(sid, path, ledger, serve, sid, agol=fake5, now=NOW, protected=no_protected, out_dir=tmp,
+                                recheck=recheck_with({"pv_src": True, "pv_view": False, "pv_solo": True}, {"gone_tamu": False})))
+    assert r[("pv_solo", "live")][:2] == ("deleted", "unreachable"), r[("pv_solo", "live")]
+    assert r[("pv_view", "live")][0] == "skipped" and "recheck" in r[("pv_view", "live")][2]
+    assert r[("pv_src", "live")][0] == "skipped" and "stays: pv_view" in r[("pv_src", "live")][2], r[("pv_src", "live")]
+    fake6 = Fake({}, {"empty_tamu": user("empty_tamu", "empty@tamu.edu", None)})  # made-up addresses: leak-check: allow
+    sid, path = new_set(tmp, ledger, "acct_incomplete.csv", "key,user", ["empty_tamu,empty_tamu"])
+    r = results(delete_live.run(sid, path, ledger, serve, sid, agol=fake6, now=NOW, protected=no_protected, out_dir=tmp,
+                                recheck=recheck_with({}, {"empty_tamu": False})))
+    assert r[("empty_tamu", "live")][0] == "skipped" and "account check not complete" in r[("empty_tamu", "live")][2], r
 
     # stale site database refused
     serve_today(TODAY - datetime.timedelta(days=1))

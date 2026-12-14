@@ -1139,7 +1139,7 @@ async function batchView() {
    the totals and the scenarios are worked out here. The ticked owners' items go to the delete batch; nothing is deleted. */
 const PL = { data: null, ticked: new Set(), shown: [], key: "agol-plan-scenarios" };
 const PL_TESTS = [["not_in_entra", "not in Entra"], ["no_supervisor", "no supervisor on record"], ["tamu_only", "only TAMU addresses"],
-  ["gone_3y", "no sign-in for 3 years"], ["account_check", "Lifeboat account check complete"]];
+  ["gone_3y", "no sign-in for 3 years"]];   // the Lifeboat is per item (D-0196): see each item's reason
 function plSettings() {
   return { mode: $("#pl-mode").value, from: +$("#pl-from").value, to: +$("#pl-to").value, nosup: $("#pl-nosup").checked,
     noshare: $("#pl-noshare").checked, min: Math.max(0, +$("#pl-min").value || 0), cap: Math.max(1, +$("#pl-cap").value || 200) };

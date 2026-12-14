@@ -52,8 +52,10 @@ These come from the project's experience and are not optional:
      address such as Gmail could still reach them, so the account takes the normal path);
    - **no sign-in for 3 years** (an account that never signed in: created at least 3 years ago). This is a guard
      against a lookup miss "for now"; Dan expects to drop it once the old data is cleaned out;
-   - **fully backed up**: the Lifeboat account check is complete (every item confirmed, every group it owns in the
-     Lifeboat), rerun just before the live run;
+   - **backed up, item by item**: each item goes only with its own confirmed Lifeboat copy, rechecked just before the
+     live run. An item whose copy is not confirmed stays until it passes, and so does any item it uses; the owner's
+     other items still go (Dan, 14 December 2026, D-0196, replacing "the whole account check complete"). The account
+     itself is removed only once it owns nothing and its account check is complete (every group it owns in the Lifeboat);
    - **nobody current depends on it**: no item of a current owner uses its items, and none of its items is shared to
      a group with a current member. Uses come from the org-wide item dependencies (`AGOL_ItemDeps`,
      `tools/item_dependencies.py`, a daily step since 8 December 2026: ids, service addresses and registered relations

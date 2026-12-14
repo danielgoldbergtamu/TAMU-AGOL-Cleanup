@@ -17,14 +17,16 @@ Then, in order:
      and only this run's results count;
   2  each account takes one of two paths (CLAUDE.md, "Deleting", rule 2; decided 7 December 2026, 1A 2A 3A 4A):
        unreachable  not in Entra, no supervisor ever recorded, only TAMU addresses, no sign-in for LONG_GONE_YEARS
-                    (never signed in: created that long ago), the Lifeboat account check complete, and nobody current
-                    depending on its content: deleted in this run, with no week and no 30-day notice;
+                    (never signed in: created that long ago), and nobody current depending on its content: deleted in
+                    this run, with no week and no 30-day notice. Each item still needs its own confirmed Lifeboat copy;
+                    items whose copy is not confirmed stay until they pass, and so does any item one of them uses
+                    (D-0196, 14 December 2026: per item, no longer the whole account's check);
        normal       the 30-day notice must be over (status "listed for removal"); the items are made private (their
                     groups kept) and recorded, and a run at least DEPRECATE_DAYS later deletes those still private;
   3  each item is read again from ArcGIS Online: gone, owner changed, delete protection, or a failed recheck skip it;
      items go to the organization's recycle bin unless --permanent;
-  4  accounts (account sets): deleted only once they own no items, after the groups they own are deleted, and only if
-     each of those groups is in the Lifeboat. Content is never reassigned.
+  4  accounts (account sets): deleted only once they own no items and the Lifeboat account check is complete, after
+     the groups they own are deleted, and only if each of those groups is in the Lifeboat. Content is never reassigned.
 
 Every target gets a DELETE_Action row (phase deprecate or live: what was done, the result, the path and the evidence
 it relied on) and a line in reports/runs/<run id>/results.csv. The protected list is read again before each
@@ -181,10 +183,11 @@ def as_date(v):
         return None
 
 
-def unreachable(user, facts, today, live=None, account_complete=None):
+def unreachable(user, facts, today, live=None):
     """(True, []) when the account may skip the week and the notice; else (False, the conditions that fail).
     live: the account as read from ArcGIS Online now ({"email", "idp", "last_login", "created"}), else the site's copy.
-    account_complete: this run's Lifeboat account check (None: not checked, a failure)."""
+    The Lifeboat is not a condition here: each item needs its own confirmed copy, and the account itself is removed only
+    once its account check is complete (D-0196, 14 December 2026)."""
     a, live = facts.account(user), live or {}
     why = []
     if a.get("classification") != NOT_IN_ENTRA:
@@ -204,8 +207,6 @@ def unreachable(user, facts, today, live=None, account_complete=None):
         floor = today.replace(year=today.year - LONG_GONE_YEARS, day=28)
     if since is None or since > floor:
         why.append(f"signed in or created within {LONG_GONE_YEARS} years" if since else "no sign-in or creation date")
-    if account_complete is not True:
-        why.append("Lifeboat account check not complete" if account_complete is False else "Lifeboat account not checked")
     return not why, why
 
 
@@ -480,7 +481,7 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
             continue
         live_items = {iid: agol.item(iid) for iid in a["items"]}
         complete, a_ev = acheck.get(k, (None, None))
-        ok, why = unreachable(a["name"], facts, today, live=u, account_complete=complete)
+        ok, why = unreachable(a["name"], facts, today, live=u)
         if ok:
             deps = current_dependents(a["items"], {i: (it or {}).get("groups", []) for i, it in live_items.items()}, facts, deleting=a["items"])
             if deps:
@@ -490,6 +491,8 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
         note = "" if ok else "normal path (" + "; ".join(why) + ")"
         used = ["current-owner"] if facts.current(k) else []   # the overrides this account's rows rely on
 
+        # items that stay (copy not confirmed, or delete protection): an item one of them uses stays too (D-0196)
+        staying = {iid for iid, it in live_items.items() if it is not None and (it["protected"] or not checks.get(iid, (None,))[0])}
         all_gone = True
         for iid, it in live_items.items():
             passed, ev = checks.get(iid, (None, None))
@@ -509,6 +512,12 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
             if not passed:
                 all_gone = False
                 record("item", iid, title, a["name"], typ, state, "none", "skipped", "Lifeboat backup not confirmed in this run's recheck", "live", path, ev)
+                continue
+            users = [x for x in facts.used_by.get(iid, []) if x in staying]
+            if users:
+                all_gone = False
+                record("item", iid, title, a["name"], typ, state, "none", "skipped",
+                       "used by an item of the owner's that stays: " + ", ".join(users[:5]), "live", path, ev)
                 continue
             if path == "normal":
                 if not notice_over and "notice" in overrides:
@@ -574,6 +583,10 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
             continue
         if not all_gone or agol.user_items(u):
             record("account", a["name"], "", a["name"], "account", "", "none", "skipped", "it still owns items", "live", path, a_ev)
+            continue
+        if complete is not True:
+            record("account", a["name"], "", a["name"], "account", "", "none", "skipped",
+                   "Lifeboat account check not complete" if complete is False else "Lifeboat account not checked", "live", path, a_ev)
             continue
         owned = agol.groups_owned(u)
         missing = [g for g in owned if not gcheck.get(g, (False,))[0]]
@@ -682,7 +695,7 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
             earlier[0] += 1
             continue
         ok_, ev = checks.get(k, (None, None))
-        path = "unreachable" if unreachable(a["name"], facts, now.date(), account_complete=ok_)[0] else "normal"
+        path = "unreachable" if unreachable(a["name"], facts, now.date())[0] else "normal"
         if k in protected() or (facts.account(k).get("protected") or "").strip() not in ("", "None", "false", "False"):
             record("account", a["name"], "", a["name"], "account", "none", "skipped", "protected account", path, ev)
             continue

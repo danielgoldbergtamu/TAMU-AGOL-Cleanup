@@ -1170,8 +1170,7 @@ def plan(c, named):
             "no_supervisor": not (a["supervisor"] or "").strip() and not any(x in supervised for x in addrs),
             "tamu_only": bool(addrs) and all(_tamu(x) for x in addrs),
             "gone_3y": bool(since) and since <= floor.isoformat(),
-            "account_check": ok_ is True,
-        }
+        }   # the Lifeboat is per item (D-0196): an item whose copy is not confirmed is left out, with "backup ..." as its reason
         owners[k] = {"key": a["key"], "user": a["user"], "classification": a["classification"], "status": a["status"] or "",
                      "role": a["role"] or "", "protected": a["protected"] or "", "held": held.get(k, ""),
                      "last_login": last or "", "joined": (a["joined"] or "")[:10], "account_checked": at or "",
