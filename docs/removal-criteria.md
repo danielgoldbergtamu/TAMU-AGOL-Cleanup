@@ -24,6 +24,9 @@ maintainer reviews a specific set and approves it in writing, and only that set 
   emailed) for at least 30 days, then status 2. The supervisor notified is the most recent one ever recorded for
   the person (`HIST_Supervisors`; a blank never overwrites one). Students with no supervisor get no fallback
   contact (2 October 2026).
+  **An owner no longer in Entra cannot be given the notice** (the maintainer, 14 December 2026): leaving Entra closes
+  the TAMU mailbox, and most accounts carry only TAMU addresses. Such owners take the unreachable-owner path
+  (section 4) when they meet its tests.
 - **The account is not protected**: not an administrator, the operator, or on the protected list
   (`protected_accounts.csv` in the private repository), and has no override.
 - **An ArcGIS login (not a NetID) counts as its owner's**: it is kept while its recorded owner is current
