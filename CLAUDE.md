@@ -18,6 +18,19 @@ who have left and cannot be asked. **None of it is ever committed.**
 - Test data is synthetic and lives in `tests/fixtures/`.
 - Writing about the work goes in `docs/` and uses counts, never names.
 
+## Every script has a row in docs/scripts.md
+
+**Dan, 15 December 2026:** every script is documented in one place, with what it is, what it is used for, and when
+to use it again, "so that we do not have to rediscover that we need the same scripts more than once."
+
+- **Before writing a script, read `docs/scripts.md`.** The one you need may already exist.
+- **A new script gets its row in the same commit**: what it does, how it runs (Daily, Cluster, Workstation, Library,
+  One-time, Old) and when to use it again. The pre-commit hook (`tools/scripts_index.py`) refuses a commit that
+  adds a script with no row.
+- When a script stops being used, or its use changes, change its row in the same commit.
+- kubernetes-config's `10. AGOL Cleanup` scripts are listed there too. The hook can't see that repository, so add
+  their rows by hand.
+
 ## Deleting
 
 **HARD RULE, cannot be broken (Dan, 3 October 2026):** nothing that deletes, disables, reassigns or
