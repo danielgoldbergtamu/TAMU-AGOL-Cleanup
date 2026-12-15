@@ -1070,7 +1070,168 @@ def credits(c, named):
             ORDER BY r.period_start, r.kind, r.item_id""")
         for r_ in out["reports"]:
             r_["period_start"], r_["period_end"] = str(r_["period_start"]), str(r_["period_end"])
+    if has(c, "CREDITS_UsageKind") and has(c, "CREDITS_Usage"):
+        out["nonstorage"] = nonstorage(c)
     return out
+
+
+# Use other than storage, by year (kubernetes-config#341; Dan, 15 December 2026: report "how many credits for non-storage
+# uses TAMU consumes in a normal year", by calendar and fiscal year, D-0202; and "I need to be able to see which users
+# were charging what kinds of credits so that we can make a decision about credit usage going forward").
+# A service type (stype) of the usage API mixes storage and use for these: checked against the storage/use split
+# (etype 'stg') on 15 December 2026, every other stype is use only, and tile generation is the one use inside them,
+# taken from the kinds (etype 'tilegencnt'). A month's total is always the kinds' non-storage total; a service the
+# split misses shows as "Other".
+CREDIT_STORAGE_STYPES = ("features", "portal", "imagery", "scene", "tiles", "vectortiles", "notebooks")
+# the usage API's service types, named as the credit reports name them, so a year of both reads as one list
+CREDIT_SERVICE_NAMES = {"geoenrich": "GeoEnrichment", "geocode": "Geocoding", "naservicearea": "Service Areas",
+                        "naodresult": "Origin Destination Cost Matrix", "nacfroute": "Closest Facility Routes",
+                        "natsproute": "Optimized Routes", "nasimpleroute": "Simple Routes",
+                        "nalademandpoint": "Location-Allocation", "spanalysis": "Spatial Analysis",
+                        "intanalysismodel": "ModelBuilder - Interactive", "imganalysis": "Imagery Analysis",
+                        "demogmaps": "Demographic Maps", "intdatapipelines": "Data Pipelines - Interactive",
+                        "tilegen": "Tile Generation"}
+TILE_GENERATION = "Tile Generation"
+ONE_OFF_FACTOR = 5          # a month more than this many times the median month is a one-off
+
+
+def _month_days(month):
+    y, m = int(month[:4]), int(month[5:7])
+    return ((datetime.date(y + (m == 12), m % 12 + 1, 1)) - datetime.date(y, m, 1)).days
+
+
+def _year_keys(month):
+    """A month's calendar year ("2025") and fiscal year ("FY2026": September 2025 to August 2026)."""
+    y, m = int(month[:4]), int(month[5:7])
+    return [("calendar", str(y)), ("fiscal", f"FY{y + 1 if m >= 9 else y}")]
+
+
+def _year_days(kind, label):
+    y = int(label[-4:])
+    start = datetime.date(y, 1, 1) if kind == "calendar" else datetime.date(y - 1, 9, 1)
+    end = datetime.date(y + 1, 1, 1) if kind == "calendar" else datetime.date(y, 9, 1)
+    return (end - start).days
+
+
+def credit_service(stype):
+    return CREDIT_SERVICE_NAMES.get(stype, stype)
+
+
+def nonstorage_years(taken, daily_total, daily_svc, report_svc, account_rows=(), classes=None):
+    """Pure: the years of use other than storage, and each account's use in each.
+
+    taken        {month "YYYY-MM": days of daily use taken}
+    daily_total  {month: non-storage credits that month, from the kinds}
+    daily_svc    {month: {service name: credits}}, from the services (and tile generation)
+    report_svc   {month: {service name: credits}}, from the monthly credit reports, storage left out
+    account_rows [(month, username, service name, credits, first day, last day)], daily use only
+    classes      {norm(username): classification}
+
+    A month whose every day is taken comes from the daily use; else from its monthly report if there is one; else from
+    the days taken (partial). One-off months: more than ONE_OFF_FACTOR times the median of the complete months."""
+    months = {}
+    for m in sorted(set(taken) | set(report_svc)):
+        full = _month_days(m)
+        if taken.get(m, 0) >= full:
+            svc = dict(daily_svc.get(m, {}))
+            total = float(daily_total.get(m, 0) or 0)
+            src, days = "daily", full
+        elif m in report_svc:
+            svc = dict(report_svc[m])
+            total = float(sum(report_svc[m].values()))
+            src, days = "report", full
+        else:
+            svc = dict(daily_svc.get(m, {}))
+            total = float(daily_total.get(m, 0) or 0)
+            src, days = "partial", taken.get(m, 0)
+        other = total - sum(svc.values())
+        if abs(other) >= 0.5:
+            svc["Other"] = other
+        months[m] = {"month": m, "total": total, "days": days, "source": src, "services": svc}
+    complete = sorted(x["total"] for x in months.values() if x["source"] != "partial")
+    median = (complete[len(complete) // 2] if len(complete) % 2 else (complete[len(complete) // 2 - 1] + complete[len(complete) // 2]) / 2) if complete else None
+    for x in months.values():
+        x["one_off"] = bool(median and x["source"] != "partial" and x["total"] > ONE_OFF_FACTOR * median)
+    years = {}
+    for m, x in months.items():
+        for kind, label in _year_keys(m):
+            y = years.setdefault((kind, label), {"kind": kind, "year": label, "total": 0.0, "days": 0, "year_days": _year_days(kind, label),
+                                                 "one_off": [], "one_off_total": 0.0, "services": {}, "months": []})
+            y["total"] += x["total"]
+            y["days"] += x["days"]
+            y["months"].append({"month": m, "total": round(x["total"], 2), "source": x["source"], "days": x["days"], "one_off": x["one_off"]})
+            if x["one_off"]:
+                y["one_off"].append(m)
+                y["one_off_total"] += x["total"]
+            for k, v in x["services"].items():
+                y["services"][k] = y["services"].get(k, 0.0) + v
+    out = []
+    for y in years.values():
+        y["complete"] = y["days"] >= y["year_days"]
+        y["without_one_off"] = round(y["total"] - y["one_off_total"], 2)
+        y["total"], y["one_off_total"] = round(y["total"], 2), round(y["one_off_total"], 2)
+        y["services"] = [{"service": k, "credits": round(v, 2)} for k, v in sorted(y["services"].items(), key=lambda kv: -kv[1]) if round(v, 2)]
+        y["sources"] = {s_: sum(1 for x in y["months"] if x["source"] == s_) for s_ in ("daily", "report", "partial")}
+        out.append(y)
+    out.sort(key=lambda y: (y["kind"], y["year"]))
+    # each account's use in each year: daily use only (the credit reports name no accounts here)
+    classes = classes or {}
+    acc = {}
+    for m, user, service, credits_, first, last in account_rows:
+        if not user or not credits_:
+            continue
+        for kind, label in _year_keys(m):
+            a = acc.setdefault((kind, label, user), {"kind": kind, "year": label, "username": user, "total": 0.0, "services": {},
+                                                    "first_day": str(first), "last_day": str(last)})
+            a["total"] += float(credits_)
+            a["services"][service] = a["services"].get(service, 0.0) + float(credits_)
+            a["first_day"], a["last_day"] = min(a["first_day"], str(first)), max(a["last_day"], str(last))
+    accounts = []
+    for a in acc.values():
+        top = max(a["services"].items(), key=lambda kv: kv[1])
+        a["largest"], a["largest_credits"] = top[0], round(top[1], 2)
+        a["services"] = {k: round(v, 2) for k, v in sorted(a["services"].items(), key=lambda kv: -kv[1])}
+        a["total"] = round(a["total"], 2)
+        a["classification"] = classes.get(norm(a["username"]), "")
+        accounts.append(a)
+    accounts.sort(key=lambda a: (a["kind"], a["year"], -a["total"], a["username"]))
+    return {"years": out, "accounts": accounts, "median_month": round(median, 2) if median is not None else None,
+            "one_off_factor": ONE_OFF_FACTOR, "storage_stypes": list(CREDIT_STORAGE_STYPES)}
+
+
+def nonstorage(c):
+    """The years of use other than storage (nonstorage_years), from the job's credit tables."""
+    storage = list(CREDIT_STORAGE_STYPES)
+    taken = {m: n_ for m, n_ in fetch(c, "SELECT to_char(day, 'YYYY-MM'), COUNT(DISTINCT day) FROM credits_usagedays GROUP BY 1")} \
+        if has(c, "CREDITS_UsageDays") else {}
+    daily_total, daily_svc = {}, {}
+    for m, nonstg, tilegen in fetch(c, """SELECT to_char(day, 'YYYY-MM'), COALESCE(SUM(credits) FILTER (WHERE etype <> 'stg'), 0),
+            COALESCE(SUM(credits) FILTER (WHERE etype = 'tilegencnt'), 0) FROM credits_usagekind GROUP BY 1"""):
+        daily_total[m] = float(nonstg)
+        if tilegen:
+            daily_svc.setdefault(m, {})[TILE_GENERATION] = float(tilegen)
+    for m, stype, cr in fetch(c, """SELECT to_char(day, 'YYYY-MM'), stype, SUM(credits) FROM credits_usage
+            WHERE NOT (stype = ANY(%s)) GROUP BY 1, 2""", [storage]):
+        svc = daily_svc.setdefault(m, {})
+        svc[credit_service(stype)] = svc.get(credit_service(stype), 0.0) + float(cr)
+    report_svc = {}
+    if has(c, "CREDITS_Report") and has(c, "CREDITS_ReportUsage"):
+        # one report a month: the newest, if a month was reported twice
+        for m, service, cr in fetch(c, """WITH r AS (SELECT DISTINCT ON (to_char(period_start, 'YYYY-MM')) item_id,
+                    to_char(period_start, 'YYYY-MM') AS month FROM credits_report WHERE kind = 'monthly'
+                    ORDER BY to_char(period_start, 'YYYY-MM'), generated DESC NULLS LAST, item_id)
+                SELECT r.month, u.service, SUM(u.credits) FROM r JOIN credits_reportusage u USING (item_id)
+                WHERE u.service NOT LIKE '%%Storage%%' GROUP BY 1, 2"""):
+            if cr:
+                report_svc.setdefault(m, {})[service] = float(cr)
+    account_rows = fetch(c, """SELECT to_char(day, 'YYYY-MM'), username, stype, SUM(credits), MIN(day), MAX(day) FROM credits_usage
+            WHERE username <> '' AND NOT (stype = ANY(%s)) GROUP BY 1, 2, 3
+        UNION ALL
+        SELECT to_char(day, 'YYYY-MM'), username, 'tilegen', SUM(credits), MIN(day), MAX(day) FROM credits_usagekind
+            WHERE username <> '' AND etype = 'tilegencnt' GROUP BY 1, 2""", [storage])
+    account_rows = [(m, u, credit_service(st), cr, f, l_) for m, u, st, cr, f, l_ in account_rows]
+    classes = {norm(u): cls for u, cls in fetch(c, 'SELECT "user", classification FROM dash_account')} if has(c, "DASH_Account") else {}
+    return nonstorage_years(taken, daily_total, daily_svc, report_svc, account_rows, classes)
 
 
 

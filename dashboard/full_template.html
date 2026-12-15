@@ -333,6 +333,21 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <div class="chart" id="cr-months"></div><div class="tw" id="cr-months-t"></div></div>
   <div class="card"><h3>Accounts using the most transaction credits</h3><p class="note">Geocoding, routing, GeoEnrichment, analysis,
     notebooks and the like: the credits that are charged to an account.</p><div class="tw tall" id="cr-accounts"></div></div>
+  <div class="card" id="cr-ns"><h3>Use other than storage, by year</h3>
+    <p class="note">Every credit except storage, by calendar year and by fiscal year (September to August), for reporting what a
+      normal year uses (kubernetes-config#341). A month comes from the daily use when every day of it has been taken, else
+      from that month's credit report, else from the days taken so far ("partial"). A <b>one-off month</b> is one more
+      than <span id="cr-ns-factor"></span> times the median month (<span id="cr-ns-median"></span> credits); the
+      "Without one-off months" column leaves those out. A year is complete when its days covered reach its length.</p>
+    <div class="tw" id="cr-ns-years"></div>
+    <div class="selbar"><label>Year <select id="cr-ns-year"></select></label>
+      <button type="button" id="cr-ns-csv">Download the years (CSV)</button>
+      <button type="button" id="cr-ns-acsv">Download this year's accounts (CSV)</button></div>
+    <h3>By service</h3><div class="tw" id="cr-ns-svc"></div>
+    <h3>By account</h3><p class="note">Which accounts used which kinds of credits in that year: the daily use only (the credit
+      reports name no accounts), so only the days taken count. Storage is charged to the organization, never to an account;
+      each account's storage is the item-history figure in "Feature storage by account, now" below.</p>
+    <div class="tw tall" id="cr-ns-acc"></div></div>
   <div class="card"><h3>Feature storage by account, now</h3><p class="note" id="cr-storage-note"></p><div class="tw tall" id="cr-storage"></div></div>
   <div class="card"><h3>Storage that went, by month</h3><p class="note">Items not in the newest item list, by the month they were
     last seen (the item history begins 30 March 2026; with no list on some days, an item is dated to the next list after it went).</p>
@@ -1660,6 +1675,43 @@ async function creditsView() {
     { h: "Credits", n: 1, f: r_ => cr1(r_.total) }, { h: "Storage", n: 1, f: r_ => cr1(r_.storage) },
     { h: "Daily use, same days", n: 1, f: r_ => r_.usage_days ? `${cr1(r_.usage_total)} <span class="muted small">${n(r_.usage_days)} days</span>` : '<span class="muted">not taken yet</span>' },
     { h: "Difference", n: 1, f: r_ => r_.usage_days && r_.total ? pct(r_.usage_total - r_.total, r_.total) : "" }], X.reports || []);
+  nonstorageView(X.nonstorage);
+}
+// Use other than storage, by year (kubernetes-config#341; Dan, 15 December 2026, D-0202)
+function nonstorageView(NS) {
+  if (!NS || !(NS.years || []).length) { $("#cr-ns-years").innerHTML = '<p class="note">Nothing taken yet.</p>'; return; }
+  $("#cr-ns-factor").textContent = NS.one_off_factor; $("#cr-ns-median").textContent = cr1(NS.median_month);
+  const Y = NS.years.slice().sort((a, b) => a.kind.localeCompare(b.kind) || b.year.localeCompare(a.year));
+  const kindName = k => k === "fiscal" ? "Fiscal (Sep to Aug)" : "Calendar";
+  const src = y => ["daily", "report", "partial"].filter(k => y.sources[k]).map(k => `${y.sources[k]} ${k}`).join(", ");
+  table("#cr-ns-years", [{ h: "Year", k: "year" }, { h: "Kind", f: y => pill(kindName(y.kind)) },
+    { h: "Days covered", n: 1, f: y => `${n(y.days)} of ${n(y.year_days)}${y.complete ? "" : ' <span class="muted small">incomplete</span>'}` },
+    { h: "Credits", n: 1, f: y => cr1(y.total) },
+    { h: "One-off months", f: y => y.one_off.length ? y.one_off.map(m => `${esc(m)} ${cr1((y.months.find(x => x.month === m) || {}).total)}`).join("<br>") : "" },
+    { h: "Without one-off months", n: 1, f: y => cr1(y.without_one_off) },
+    { h: "Largest services", f: y => y.services.slice(0, 3).map(s_ => `${esc(s_.service)} ${cr1(s_.credits)}`).join(", ") },
+    { h: "Months from", f: y => esc(src(y)) }], Y);
+  const sel = $("#cr-ns-year");
+  sel.innerHTML = Y.map((y, i) => `<option value="${i}">${esc(y.year)} (${esc(kindName(y.kind).toLowerCase())})</option>`).join("");
+  const show = () => {
+    const y = Y[+sel.value || 0], A = (NS.accounts || []).filter(a => a.kind === y.kind && a.year === y.year);
+    table("#cr-ns-svc", [{ h: "Service", k: "service" }, { h: "Credits", n: 1, f: s_ => cr1(s_.credits) }, { h: "Share", n: 1, f: s_ => pct(s_.credits, y.total) }], y.services);
+    table("#cr-ns-acc", [{ h: "Account", f: a => who(a.username) }, { h: "Classification", f: a => a.classification ? pill(a.classification) : "" },
+      { h: "Credits", n: 1, f: a => cr1(a.total) }, { h: "Largest service", f: a => `${esc(a.largest)} <span class="muted small">${cr1(a.largest_credits)}</span>` },
+      { h: "Services", f: a => Object.entries(a.services).map(([k, v]) => `${esc(k)} ${cr1(v)}`).join(", ") },
+      { h: "First use", k: "first_day" }, { h: "Last use", k: "last_day" }], A);
+    $("#cr-ns-acsv").onclick = () => rowsCsv(`credits-other-than-storage_accounts_${y.year}.csv`, A.map(a => ({ year: a.year, kind: a.kind,
+      username: a.username, classification: a.classification, credits: a.total, largest_service: a.largest, largest_service_credits: a.largest_credits,
+      first_day: a.first_day, last_day: a.last_day, services: Object.entries(a.services).map(([k, v]) => `${k}: ${v}`).join("; ") })));
+  };
+  sel.onchange = show; show();
+  $("#cr-ns-csv").onclick = () => {
+    const names = [...new Set(Y.flatMap(y => y.services.map(s_ => s_.service)))];
+    rowsCsv("credits-other-than-storage_years.csv", Y.map(y => Object.assign({ year: y.year, kind: y.kind, days_covered: y.days, year_days: y.year_days,
+      complete: y.complete, credits: y.total, one_off_months: y.one_off.join(" "), without_one_off_months: y.without_one_off,
+      months_daily: y.sources.daily || 0, months_report: y.sources.report || 0, months_partial: y.sources.partial || 0 },
+      Object.fromEntries(names.map(k => [k, (y.services.find(s_ => s_.service === k) || {}).credits || 0])))));
+  };
 }
 const MONTHS = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // Right now, from the sweep's heartbeat (live: no hand-over needed). Red when it has stalled (Dan, 8 December 2026, 1A).
