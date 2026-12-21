@@ -25,8 +25,8 @@ import time
 import agol_pg
 
 # part of every recorded fingerprint: a new format makes the next sync copy every table once (v2: lower case names in
-# Postgres, 8 December 2026)
-FORMAT = "v2"
+# Postgres, 8 December 2026; v3: indexes, 21 December 2026, so every table gets its INDEXES at the next sync, #347)
+FORMAT = "v3"
 # DuckDB types Postgres has no column type for, and what they become
 _SIMPLE = {"HUGEINT": "DECIMAL(38,0)", "UHUGEINT": "DECIMAL(38,0)", "UBIGINT": "DECIMAL(20,0)", "UINTEGER": "BIGINT",
            "USMALLINT": "INTEGER", "UTINYINT": "SMALLINT", "TINYINT": "SMALLINT", "TIMESTAMP_NS": "TIMESTAMP",
