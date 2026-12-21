@@ -20,6 +20,7 @@ Settings (environment, or .env beside the repository):
 Run:  uvicorn web.app:app --host 0.0.0.0 --port 8000
 """
 import asyncio
+import collections
 import json
 import os
 import secrets
@@ -216,6 +217,108 @@ def serving_db():
     return site_pg()
 
 
+# Each view's answer, kept in this process until the data changes (kubernetes-config#347, 21 December 2026: pages took
+# 10-80 s, every time, for data that changes when a job or the sweep copies a table). The data's version is the newest
+# copy into Postgres (synced_at in each writer's _pg_sync; the site tables' build in public._pg_sync_log): when it
+# moves, every kept answer is stale and goes. Kept as the JSON bytes sent, least recently used out first, up to
+# AGOL_VIEW_CACHE_MB in all (the pod's limit is 1 GiB, and the backup view alone peaks near 450 MB while it is
+# worked out). Browsers are still told no-store: this is the server's memory, not theirs.
+VIEW_CACHE_BYTES = int(float(os.environ.get("AGOL_VIEW_CACHE_MB", "200")) * 1024 * 1024)
+_VERSION_PARTS = {"public._pg_sync": "SELECT MAX(synced_at) FROM public._pg_sync",
+                  "sweep._pg_sync": "SELECT MAX(synced_at) FROM sweep._pg_sync",
+                  "ledger._pg_sync": "SELECT MAX(synced_at) FROM ledger._pg_sync",
+                  "public._pg_sync_log": "SELECT MAX(logged_at) FROM public._pg_sync_log WHERE source = 'site'"}
+
+
+class ViewCache:
+    """Answers by (view, key, edition), each with the data version it was worked out for, least recently used out
+    first past max_bytes. One answer is worked out at a time per entry: a second request for it waits for the first
+    rather than working it out again beside it (two at once took the site past its memory limit, 21 December 2026)."""
+    def __init__(self, max_bytes):
+        self.max_bytes = max_bytes
+        self.entries = collections.OrderedDict()   # key -> (version, body)
+        self.size = 0
+        self.lock = threading.Lock()
+        self.building = {}                         # key -> Lock
+        self.hits = self.misses = 0
+
+    def get(self, key, version):
+        with self.lock:
+            e = self.entries.get(key)
+            if e is None or e[0] != version:
+                return None
+            self.entries.move_to_end(key)
+            self.hits += 1
+            return e[1]
+
+    def put(self, key, version, body):
+        with self.lock:
+            # a new version makes every kept answer stale
+            for k in [k for k, (v, _) in self.entries.items() if v != version]:
+                self.size -= len(self.entries.pop(k)[1])
+            old = self.entries.pop(key, None)
+            if old:
+                self.size -= len(old[1])
+            if len(body) > self.max_bytes:
+                return
+            self.entries[key] = (version, body)
+            self.size += len(body)
+            while self.size > self.max_bytes:
+                self.size -= len(self.entries.popitem(last=False)[1][1])
+
+    def answer(self, key, version, work):
+        """The kept body for key at version, or work() -> body (None: nothing to keep), kept."""
+        body = self.get(key, version)
+        if body is not None:
+            return body
+        with self.lock:
+            gate = self.building.setdefault(key, threading.Lock())
+        with gate:
+            body = self.get(key, version)   # worked out while this request waited
+            if body is not None:
+                return body
+            with self.lock:
+                self.misses += 1
+            body = work()
+            if body is not None and version is not None:
+                self.put(key, version, body)
+            return body
+
+
+_view_cache = ViewCache(VIEW_CACHE_BYTES)
+
+
+def data_version(cur):
+    """The newest copy of any table into Postgres, as text; None when it cannot be read (nothing is then kept)."""
+    try:
+        have = [r[0] for r in cur.execute("SELECT x FROM unnest(%s::text[]) AS x WHERE to_regclass(x) IS NOT NULL",
+                                          [list(_VERSION_PARTS)]).fetchall()]
+        if not have:
+            return None
+        sql = "SELECT GREATEST(" + ", ".join(f"({_VERSION_PARTS[h]})" for h in have) + ")"
+        v = cur.execute(sql).fetchone()[0]
+        return None if v is None else str(v)
+    except psycopg.Error:
+        return None
+
+
+def _json_body(data):
+    return JSONResponse(data).body
+
+
+def cached_view(name, key, edition, run):
+    """A view's answer as a response: kept per data version (ViewCache); 404 when the view has none."""
+    cur = serving_db()
+    try:
+        version = data_version(cur)
+        body = _view_cache.answer((name, key, edition), version, lambda: (lambda d: None if d is None else _json_body(d))(run(cur)))
+    finally:
+        cur.close()
+    if body is None:   # e.g. a view the database has no data for yet
+        raise HTTPException(status_code=404)
+    return Response(body, media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/v1/contacts")
 def contacts_data(request: Request, affiliations: str = "", owners: bool = False, format: str = "json"):
     """Current people, one row each, for a message to ArcGIS Online users (full edition only): a summary, or with
@@ -348,14 +451,7 @@ def view_data(request: Request, view: str, edition: str = "full"):
     require_user(request)
     if view not in queries.VIEWS or edition not in EDITIONS:
         raise HTTPException(status_code=404)
-    cur = serving_db()
-    try:
-        data = queries.VIEWS[view](cur, named=edition == "full")
-    finally:
-        cur.close()
-    if data is None:   # e.g. a view the database has no data for yet
-        raise HTTPException(status_code=404)
-    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+    return cached_view(view, None, edition, lambda cur: queries.VIEWS[view](cur, named=edition == "full"))
 
 
 @app.get("/api/v1/{view}/{key}")
@@ -364,14 +460,7 @@ def keyed_view_data(request: Request, view: str, key: str, edition: str = "full"
     require_user(request)
     if view not in queries.KEYED_VIEWS or edition not in EDITIONS:
         raise HTTPException(status_code=404)
-    cur = serving_db()
-    try:
-        data = queries.KEYED_VIEWS[view](cur, named=edition == "full", key=key)
-    finally:
-        cur.close()
-    if data is None:
-        raise HTTPException(status_code=404)
-    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+    return cached_view(view, key, edition, lambda cur: queries.KEYED_VIEWS[view](cur, named=edition == "full", key=key))
 
 
 @app.get("/api/status")
