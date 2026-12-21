@@ -30,6 +30,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import agol_pg  # noqa: E402
 
+# the columns the site's pages join on or pick by (kubernetes-config#347)
+SITE_INDEXES = {"lifeboat_latest": ["item_id"], "lifeboat_evidence": ["item_id"], "entra_membership": ["key", "group_id"]}
+
 LIFEBOAT_HOLD_DAYS = 180   # as tools/publish_serving_db.py (Dan, 7 December 2026: "180 days")
 
 LATEST = """
@@ -226,6 +229,13 @@ def build(c, current_groups=(), job="public", site="site", quiet=False):
             c.execute(STUDENT_CHANGES.format(**fmt))
             built.append("student_changes")
     counts = {t: c.execute(f"SELECT COUNT(*) FROM {B}.{t}").fetchone()[0] for t in built}
+    # indexes the pages join on, and statistics, before the swap (kubernetes-config#347)
+    for t, cols in SITE_INDEXES.items():
+        if t in built:
+            for i, col in enumerate(cols):
+                c.execute(f"CREATE INDEX {t}_ix{i} ON {B}.{t} ({col})")
+    for t in built:
+        c.execute(f"ANALYZE {B}.{t}")
     with c.transaction():
         c.execute(f"DROP SCHEMA IF EXISTS {site} CASCADE")
         c.execute(f"ALTER SCHEMA {B} RENAME TO {site}")

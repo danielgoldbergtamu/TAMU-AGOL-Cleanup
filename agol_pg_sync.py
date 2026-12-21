@@ -37,6 +37,37 @@ STATE = ("CREATE TABLE IF NOT EXISTS {s}._pg_sync (source text, table_name text,
          "columns text, synced_at timestamptz, PRIMARY KEY (source, table_name))")
 
 
+# Indexes, by table (its Postgres name, in any schema), built on the copy before it is swapped in, so no reader ever
+# sees the table without them (kubernetes-config#347, 21 December 2026: Postgres had none, and every page scanned whole
+# tables). Each entry is the column list of one index. Every copied table is also ANALYZEd before the swap: a table made
+# by CREATE TABLE AS has no statistics until autovacuum reaches it, and the planner guesses.
+INDEXES = {
+    "lifeboat_check": ["item_id, checked_at DESC"],
+    "lifeboat_accountcheck": ["lower(account), verified_at DESC"],
+    "lifeboat_runs": ["run_id"],
+    "hist_organizationitems": ['"item id", last_seen DESC', "last_seen"],
+    "hist_organizationmembers": ["lower(username)", "last_seen"],
+    "hist_entraid_status": ["lower(username)"],
+    "dash_item": ["item_id", "key"],
+    "dash_account": ["key"],
+    "agol_itemdeps": ["depends_on", "item_id"],
+    "agol_group": ["group_id, read_at DESC"],
+    "credits_usage": ["day", "username"],
+    "credits_usagekind": ["day"],
+    "snap_memberstatus": ["as_of, run_id", "lower(trim(username))"],
+}
+
+
+def index_sql(schema, table, final):
+    """CREATE INDEX statements for table (the copy, under its temporary name) as INDEXES lists them for final (the name
+    it is swapped in under). Names are unique per schema, so each carries a hash of the table, columns and time."""
+    out = []
+    for cols in INDEXES.get(final, []):
+        h = hashlib.sha1(f"{final}|{cols}|{time.time_ns()}".encode()).hexdigest()[:12]
+        out.append(f"CREATE INDEX {q(f'ix_{final[:40]}_{h}')} ON {schema}.{q(table)} ({cols})")
+    return out
+
+
 def q(name):
     return '"' + str(name).replace('"', '""') + '"'
 
@@ -186,6 +217,12 @@ def sync(con, source="job", schema="public", only=None, force=False, target="pg"
                 there = con.execute(f"SELECT COUNT(*) FROM {where}.{q(tmp)}").fetchone()[0]
                 if there != rows:
                     raise RuntimeError(f"{rows} rows here, {there} copied")
+                if is_pg:   # indexes and statistics on the copy, before readers can see it (#347)
+                    for stmt in index_sql(s, tmp, pg_name(name)) + [f"ANALYZE {s}.{q(tmp)}"]:
+                        try:   # one that fails (a column this table does not have) leaves the copy without it, no more
+                            run(stmt)
+                        except Exception as e:
+                            log(name, rows, 0, f"index skipped: {str(e)[:200]}")
                 # swapped in with its fingerprint, in one transaction
                 # (the copy under its DuckDB name, from before the lower case names, goes too)
                 run(f"DROP TABLE IF EXISTS {s}.{q(name)};\nDROP TABLE IF EXISTS {s}.{q(pg_name(name))};\n"

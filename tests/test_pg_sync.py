@@ -105,6 +105,21 @@ def with_postgres():
     con.execute("DROP TABLE \"Mixed_Case\"")
     assert ps.sync(con, schema="synctest", quiet=True)["dropped"] == ["Mixed_Case"]
     assert not admin.execute("SELECT 1 FROM pg_tables WHERE schemaname = 'synctest' AND tablename = 'mixed_case'").fetchone()
+    # the listed indexes are on the table once it is swapped in (#347), and a listed column a table lacks skips only that
+    con.execute("CREATE TABLE LIFEBOAT_Check AS SELECT 'i' || range AS item_id, TIMESTAMP '2026-12-01' + INTERVAL (range) MINUTE AS checked_at FROM range(50)")
+    con.execute("CREATE TABLE dash_item AS SELECT 'i1' AS item_id")   # no key column: that index is skipped
+    r = ps.sync(con, schema="synctest", quiet=True)
+    assert sorted(r["copied"]) == ["LIFEBOAT_Check", "dash_item"] and not r["failed"], r
+    ix = {d for (d,) in admin.execute("SELECT indexdef FROM pg_indexes WHERE schemaname = 'synctest' AND tablename = 'lifeboat_check'").fetchall()}
+    assert len(ix) == 1 and "(item_id, checked_at DESC)" in next(iter(ix)), ix
+    ix = [d for (d,) in admin.execute("SELECT indexdef FROM pg_indexes WHERE schemaname = 'synctest' AND tablename = 'dash_item'").fetchall()]
+    assert len(ix) == 1 and "(item_id)" in ix[0], ix
+    assert admin.execute("SELECT reltuples FROM pg_class WHERE oid = 'synctest.lifeboat_check'::regclass").fetchone()[0] == 50   # analyzed
+    con.execute("UPDATE LIFEBOAT_Check SET checked_at = checked_at + INTERVAL 1 DAY")
+    assert ps.sync(con, schema="synctest", quiet=True)["copied"] == ["LIFEBOAT_Check"]   # copied again: index names do not clash
+    con.execute("DROP TABLE LIFEBOAT_Check")
+    con.execute("DROP TABLE dash_item")
+    assert sorted(ps.sync(con, schema="synctest", quiet=True)["dropped"]) == ["LIFEBOAT_Check", "dash_item"]
     # another writer's schema (the sweep's) is apart: its sync neither sees nor drops the first one's tables
     other = duckdb.connect(os.path.join(tempfile.mkdtemp(), "sweep.duckdb"))
     other.execute("CREATE TABLE c AS SELECT 1 AS k")
@@ -114,7 +129,7 @@ def with_postgres():
     left = admin.execute("SELECT COUNT(*) FROM pg_tables WHERE tablename LIKE '%\\_\\_sync'").fetchone()[0]
     assert left == 0, "a temporary table was left behind"
     log = dict(admin.execute("SELECT outcome, COUNT(*) FROM synctest._pg_sync_log GROUP BY 1").fetchall())
-    assert log.get("copied", 0) >= 8 and log.get("dropped") == 3 and not any(k.startswith("failed") for k in log), log
+    assert log.get("copied", 0) >= 8 and log.get("dropped") == 5 and not any(k.startswith("failed") for k in log), log
     compare_sweep_and_handover(admin)
     site_tables(admin)
     # Postgres not answering: the writer is told nothing and carries on
@@ -228,6 +243,8 @@ def site_tables(admin):
     assert admin.execute("SELECT prev_classification, classification FROM st.status_changes").fetchone() == ("student", "departed")
     assert admin.execute("SELECT prev_dir_classification, entra_status FROM st.student_changes").fetchone() == ("U2", "gone")
     assert not admin.execute("SELECT 1 FROM information_schema.schemata WHERE schema_name = 'st_build'").fetchone()
+    ix = {t for (t,) in admin.execute("SELECT tablename FROM pg_indexes WHERE schemaname = 'st'").fetchall()}
+    assert {"lifeboat_latest", "lifeboat_evidence", "entra_membership"} <= ix, ix   # #347
     st.build(admin, [], job="sj", site="st", quiet=True)   # again: replaced whole
     assert admin.execute("SELECT COUNT(*) FROM st.entra_group WHERE current_group").fetchone()[0] == 0
 
