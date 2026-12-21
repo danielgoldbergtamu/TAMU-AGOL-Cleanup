@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 
+import psycopg
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.gzip import GZipMiddleware
@@ -179,9 +180,21 @@ class _PgSession:
     request on the thread. A broken connection is opened again on the next request."""
     def __init__(self, con):
         self.con = con
+        self.used = False
 
     def execute(self, *a, **kw):
-        return self.con.execute(*a, **kw)
+        # A connection left open across a Postgres restart only shows it is dead when used ("SSL SYSCALL error: EOF
+        # detected"): every worker thread then failed one page with "The data could not be loaded" (21 December 2026).
+        # On the request's first statement, open it again and retry once. Later statements are not retried: a view
+        # half run on another connection could mix two states of the data.
+        first, self.used = not self.used, True
+        try:
+            return self.con.execute(*a, **kw)
+        except psycopg.OperationalError:
+            if not first or not (self.con.closed or self.con.broken):
+                raise
+            _pg.con = self.con = queries.connect("agol site")
+            return self.con.execute(*a, **kw)
 
     def close(self):
         pass
