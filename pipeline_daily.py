@@ -4,7 +4,10 @@ Steps, each its own process (DuckDB has one writer at a time; each step opens th
 
   0. read-only check   stops the run unless the service account can only view (tools/check_read_only.py); each
                        later step that signs in checks again
-  1. group inventory   which items are shared to which groups (tools/group_inventory.py)
+  1. group inventory   which items are shared to which groups (tools/group_inventory.py): weekly, not daily
+                       (D-0207, kubernetes-config#360): it takes about 13 minutes, so a run reuses the newest inventory
+                       while it is less than AGOL_GROUPS_EVERY_DAYS (default 7) days old. By age, not by weekday, so a
+                       missed day never skips a week. --groups or AGOL_GROUPS_FORCE=1 takes a new one now.
   2. Entra lookup      the newest lookup file left in the inbox (AGOL_ENTRA_INBOX, default data/entra-inbox), its
                        history recorded once; if there is none, the lookup already in the database is used again.
                        (Until TAMU IT grants an app registration, the lookup needs a person's Microsoft sign-in, so
@@ -33,7 +36,7 @@ Nothing here changes or removes anything in ArcGIS Online, and it never saves a 
 separate, manual step after the maintainer's written approval (CLAUDE.md, "Deleting").
 
 Usage:
-    python pipeline_daily.py [--skip-groups] [--members-csv F --items-csv F] [--mqs-csv F]   (files: for tests)
+    python pipeline_daily.py [--skip-groups | --groups] [--members-csv F --items-csv F] [--mqs-csv F]   (files: for tests)
     python pipeline_daily.py --dashboards-only    only steps 7 and 8, from what the database already holds (and
                                                   the Lifeboat inbox), then copied to Postgres
     python pipeline_daily.py --dependencies-only [--minutes N]   only the item dependencies (step 3b), copied to
@@ -252,6 +255,8 @@ def lifeboat_results(run):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--skip-groups", action="store_true", help="use the newest group inventory instead of a new one")
+    parser.add_argument("--groups", action="store_true",
+                        help="take a new group inventory now, even if the newest is less than a week old (D-0207)")
     parser.add_argument("--members-csv", help="load this member report instead of fetching the newest (tests)")
     parser.add_argument("--items-csv", help="load this item report instead of fetching the newest (tests)")
     parser.add_argument("--mqs-csv", help="use this directory (MQS) lookup instead of a new one (tests)")
@@ -277,11 +282,14 @@ def main():
             started = datetime.datetime.now()
             step("read-only-check", ["tools/check_read_only.py"], run)   # first, before anything is read
             groups = run.path("groups")
-            if args.skip_groups:
-                found = sorted(glob.glob(os.path.join(db.reports_dir(), "runs", "**", "groups", "groups.csv"), recursive=True), key=os.path.getmtime)
-                if not found:
-                    raise RuntimeError("--skip-groups: no earlier group inventory found")
-                groups = os.path.dirname(found[-1])
+            found = sorted(glob.glob(os.path.join(db.reports_dir(), "runs", "**", "groups", "groups.csv"), recursive=True), key=os.path.getmtime)
+            newest_groups = (os.path.dirname(found[-1]), datetime.datetime.fromtimestamp(os.path.getmtime(found[-1]))) if found else None
+            force = args.groups or os.environ.get("AGOL_GROUPS_FORCE", "").strip() in ("1", "true", "yes")
+            reuse = groups_to_reuse(newest_groups, datetime.datetime.now(), groups_every_days(), force, args.skip_groups)
+            if reuse:
+                groups = reuse[0]
+                why = "--skip-groups" if args.skip_groups else f"weekly: a new one when it is {groups_every_days()} days old"
+                print(f"groups: reusing inventory from {reuse[1]:%Y-%m-%d %H:%M} ({why}): {groups}", flush=True)
             else:
                 step("groups", ["tools/group_inventory.py", "--out", groups], run)
 
@@ -344,6 +352,27 @@ def compare_sweep():
             print("  " + pcs.report(pcs.compare_ledger(c), "ledger"), flush=True)
     except Exception as e:
         print(f"  sweep against hand-over: not compared ({str(e)[:200]})", flush=True)
+
+
+def groups_every_days():
+    """How old the newest group inventory may be before a run takes a new one (AGOL_GROUPS_EVERY_DAYS, default 7)."""
+    try:
+        return max(0.0, float(os.environ.get("AGOL_GROUPS_EVERY_DAYS", "7")))
+    except ValueError:
+        return 7.0
+
+
+def groups_to_reuse(newest_groups, now, every_days, force=False, skip=False):
+    """(folder, taken at) of the inventory to reuse, or None to take a new one (D-0207, kubernetes-config#360).
+    newest_groups: (folder, taken at) of the newest inventory, or None. --skip-groups always reuses (and fails without
+    one); force always takes a new one; otherwise reuse while it is younger than every_days."""
+    if skip:
+        if not newest_groups:
+            raise RuntimeError("--skip-groups: no earlier group inventory found")
+        return newest_groups
+    if force or not newest_groups:
+        return None
+    return newest_groups if (now - newest_groups[1]) < datetime.timedelta(days=every_days) else None
 
 
 def newest(pattern):

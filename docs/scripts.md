@@ -24,11 +24,11 @@ Python on the workstation is the ArcGIS Pro clone:
 
 | Script | What it does | Runs | When to use it again |
 |---|---|---|---|
-| `pipeline_daily.py` | The daily run: refreshes everything from ArcGIS Online (read-only) and rebuilds the site's data. | Daily | Every day at 06:30. Start one by hand with kubernetes-config's `12-first-run.ps1`, or only the site's data with `pipeline_daily.py --dashboards-only` (`14-rebuild-dashboards.ps1`). |
+| `pipeline_daily.py` | The daily run: refreshes everything from ArcGIS Online (read-only) and rebuilds the site's data; the group inventory weekly. | Daily | Every day at 06:30. Start one by hand with kubernetes-config's `12-first-run.ps1`, or only the site's data with `pipeline_daily.py --dashboards-only` (`14-rebuild-dashboards.ps1`). |
 | `tools/check_read_only.py` | The daily run's first step. It stops the run unless the service account can only view. | Daily | Automatic. Run it by hand after anyone changes the service account's role. |
 | `TAMU_AGOL_Catalog.py` | Downloads the ArcGIS Online reports, loads them, and adds the old ones to the history tables. | Daily | Automatic. |
 | `TAMU_AGOL_DeleteStatus.py` | Works out each member's delete status (flagged, then due 30 days later). | Daily | Automatic, always `--dry-run` (nothing saved, nothing sent). |
-| `tools/group_inventory.py` | Lists the organization's groups and the items shared to each. | Daily | Automatic. |
+| `tools/group_inventory.py` | Lists the organization's groups and the items shared to each. About 13 minutes. | Daily (weekly) | Automatic, once a week: a daily run reuses the newest inventory while it is under `AGOL_GROUPS_EVERY_DAYS` (7) days old (D-0207). Take one now with `pipeline_daily.py --groups` or `AGOL_GROUPS_FORCE=1`. |
 | `tools/removal_summary.py` | Counts and lists what could be removed once the backup is complete. | Daily | Automatic. |
 | `tools/item_dependencies.py` | Finds what every item uses, by id and by service address (`AGOL_ItemDeps`). | Daily | Automatic (new and changed items only). For a full read now, use kubernetes-config's `18-item-dependencies.ps1`. |
 | `tools/credits.py` | Records the credit balance, each account's use per day and service, and Esri's credit reports. | Daily | Automatic. Holds the figures for credit reports (FINDINGS 15 Dec 2026; kubernetes-config#341). |
