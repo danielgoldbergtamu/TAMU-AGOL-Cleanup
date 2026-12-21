@@ -511,6 +511,118 @@ def record_history_from_files(lookup_csv_path, run_date=None):
 # Main
 ###########################################################################################
 
+def lookup(auth, members, domain, suffix, workers=4):
+    """Looks up these members in Entra (signed in already: auth). members: dicts with Username, Email and Name, as in the
+    member report. Returns {"rows": one OUTPUT_COLUMNS dict per member, in order; "errors": usernames throttled;
+    "unread": usernames found whose groups could not be read;
+    "names", "netids", "group_names" ({id: name}), "details": what main writes beside the lookup}. The whole lookup
+    (main) and the delete tools' recheck of a set's owners (tools/delete_live.py, kubernetes-config#345, D-0206) both
+    use it, so both match and read members the same way."""
+    # 1. Match on userPrincipalName or mail.
+    tried = {i: emails_to_try(m, domain, suffix) for i, m in enumerate(members)}
+    specs = {str(i): {"url": users_url(f"userPrincipalName in ({odata_list(e)}) or mail in ({odata_list(e)})")}
+             for i, e in tried.items() if e}
+    found = {}
+    for rid, (status, body) in run_all(auth, specs, workers, "primary match").items():
+        if status == 200:
+            user, used = pick_match(tried[int(rid)], body.get("value", []))
+            if user:
+                found[int(rid)] = (user, used)
+
+    # 2. Members still unmatched: look for their addresses among account aliases (otherMails).
+    alias_specs = {}
+    for i, emails in tried.items():
+        if i not in found and emails:
+            clause = " or ".join(f"otherMails/any(o:o eq {odata_list([e])})" for e in emails)
+            alias_specs[str(i)] = {"url": users_url(clause) + "&$count=true", "headers": {"ConsistencyLevel": "eventual"}}
+    for rid, (status, body) in run_all(auth, alias_specs, workers, "alias match").items():
+        users = body.get("value", []) if status == 200 else []
+        if users and users[0].get("userPrincipalName"):
+            upn = users[0]["userPrincipalName"]
+            tried[int(rid)].append(upn)
+            found[int(rid)] = (users[0], upn)
+
+    # 2b. Still unmatched: look among every address on the mailbox (proxyAddresses), e.g. an old
+    #     email.tamu.edu or departmental address on an ArcGIS-login account (20 October 2026).
+    proxy_specs = {}
+    for i, emails in tried.items():
+        if i not in found and emails:
+            clause = " or ".join(f"proxyAddresses/any(p:p eq {odata_list(['smtp:' + e])})" for e in emails)
+            proxy_specs[str(i)] = {"url": users_url(clause) + "&$count=true", "headers": {"ConsistencyLevel": "eventual"}}
+    proxy_failed = 0
+    for rid, (status, body) in run_all(auth, proxy_specs, workers, "proxy address match").items():
+        proxy_failed += status != 200
+        users = body.get("value", []) if status == 200 else []
+        if users and users[0].get("userPrincipalName"):
+            upn = users[0]["userPrincipalName"]
+            tried[int(rid)].append(upn)
+            found[int(rid)] = (users[0], upn)
+    if proxy_failed:
+        print(f"  proxy address match: {proxy_failed} requests failed (those members stay unmatched)")
+
+    # 3. Supervisor and groups for every matched account.
+    ids = {user["id"] for user, _ in found.values()}
+    manager_specs = {f"m{uid}": {"url": f"/users/{uid}/manager?$select=mail,department,displayName,givenName,surname"} for uid in ids}
+    group_specs = {f"g{uid}": {"url": f"/users/{uid}/memberOf?$select=id,displayName&$top=999"} for uid in ids}
+    extra = run_all(auth, {**manager_specs, **group_specs}, workers, "supervisors and groups")
+
+    run_date = date.today()
+    rows, errors, names, netids, group_names, details, unread = [], [], [], [], {}, [], []
+    for i, member in enumerate(members):
+        emails = tried[i]
+        row = {"Username": member.get("Username", ""), "Email": member.get("Email", ""), "Name": member.get("Name", ""),
+               "EmailsTried": ", ".join(emails)[:500], "EntraID_Status": 0, "ManagerEmail": "",
+               "ManagerDepartment": "", "UserDepartment": "", "WorkingEmail": "", "Groups": "",
+               "updated_date": run_date.isoformat()}
+        if i in found:
+            user, used = found[i]
+            m_status, m_body = extra.get(f"m{user['id']}", (404, {}))
+            g_status, g_body = extra.get(f"g{user['id']}", (404, {}))
+            if m_status in (429,) or g_status in (429,):
+                errors.append(row["Username"])
+            if g_status != 200:   # groups not read: the member's affiliation is unknown, not "none"
+                unread.append(row["Username"])
+            groups = get_all_pages(auth, None, g_body) if g_status == 200 else []
+            group_names.update({g["id"]: g["displayName"] for g in groups if g.get("id") and g.get("displayName")})
+            row.update({
+                "EntraID_Status": 1,
+                "UserDepartment": user.get("department") or "",
+                "WorkingEmail": used,
+                "ManagerEmail": (m_body.get("mail") or "") if m_status == 200 else "",
+                "ManagerDepartment": (m_body.get("department") or "") if m_status == 200 else "",
+                "Groups": ", ".join(g["id"] for g in groups),   # never cut: a dropped affiliation group reads as "departed"
+            })
+            names.append((member_key(row["Username"], suffix), user.get("givenName"), user.get("surname"), user.get("displayName")))
+            details += [(row["Username"], f, detail_value(user, f)) for f in DETAIL_FIELDS]
+            if user.get("userPrincipalName"):
+                netids.append((row["Username"], user["userPrincipalName"]))
+            if m_status == 200 and m_body.get("mail"):
+                names.append((m_body["mail"], m_body.get("givenName"), m_body.get("surname"), m_body.get("displayName")))
+        rows.append(row)
+
+    return {"rows": rows, "errors": errors, "unread": unread, "names": names, "netids": netids, "group_names": group_names,
+            "details": details}
+
+
+def recheck(members, fresh=False, group_names=False, workers=4):
+    """Signs in (a saved sign-in if it still works, else the browser) and looks up only these members: the delete tools'
+    recheck of a set's owners (kubernetes-config#345, D-0206). Reads the same .env as main. group_names=False asks only
+    for User.Read.All, as the weekly lookup does (--no-group-names): the groups' names come from the site's tables.
+    Returns lookup()'s result."""
+    load_dotenv(os.path.join(SCRIPT_DIR, ".env"), override=True)
+    tenant, client_id = os.getenv("ENTRA_TENANT"), os.getenv("ENTRA_CLIENT_ID")
+    domain, suffix = os.getenv("ORG_EMAIL_DOMAIN"), os.getenv("AGOL_USERNAME_SUFFIX", "")
+    missing = [n for n, v in (("ENTRA_TENANT", tenant), ("ENTRA_CLIENT_ID", client_id), ("ORG_EMAIL_DOMAIN", domain)) if not v]
+    if missing:
+        raise RuntimeError(f"missing in .env: {', '.join(missing)}")
+    global SCOPES
+    if not group_names:
+        SCOPES = "https://graph.microsoft.com/User.Read.All offline_access"
+    auth = GraphAuth(tenant, client_id)
+    auth.sign_in(fresh=fresh)
+    return lookup(auth, members, domain, suffix, workers)
+
+
 def main():
     load_dotenv(os.path.join(SCRIPT_DIR, ".env"), override=True)
     parser = argparse.ArgumentParser(description="Look up AGOL members in Entra ID.")
@@ -548,85 +660,9 @@ def main():
     auth.sign_in(fresh=args.sign_in)
     started = time.time()
 
-    # 1. Match on userPrincipalName or mail.
-    tried = {i: emails_to_try(m, domain, suffix) for i, m in enumerate(members)}
-    specs = {str(i): {"url": users_url(f"userPrincipalName in ({odata_list(e)}) or mail in ({odata_list(e)})")}
-             for i, e in tried.items() if e}
-    found = {}
-    for rid, (status, body) in run_all(auth, specs, args.workers, "primary match").items():
-        if status == 200:
-            user, used = pick_match(tried[int(rid)], body.get("value", []))
-            if user:
-                found[int(rid)] = (user, used)
-
-    # 2. Members still unmatched: look for their addresses among account aliases (otherMails).
-    alias_specs = {}
-    for i, emails in tried.items():
-        if i not in found and emails:
-            clause = " or ".join(f"otherMails/any(o:o eq {odata_list([e])})" for e in emails)
-            alias_specs[str(i)] = {"url": users_url(clause) + "&$count=true", "headers": {"ConsistencyLevel": "eventual"}}
-    for rid, (status, body) in run_all(auth, alias_specs, args.workers, "alias match").items():
-        users = body.get("value", []) if status == 200 else []
-        if users and users[0].get("userPrincipalName"):
-            upn = users[0]["userPrincipalName"]
-            tried[int(rid)].append(upn)
-            found[int(rid)] = (users[0], upn)
-
-    # 2b. Still unmatched: look among every address on the mailbox (proxyAddresses), e.g. an old
-    #     email.tamu.edu or departmental address on an ArcGIS-login account (20 October 2026).
-    proxy_specs = {}
-    for i, emails in tried.items():
-        if i not in found and emails:
-            clause = " or ".join(f"proxyAddresses/any(p:p eq {odata_list(['smtp:' + e])})" for e in emails)
-            proxy_specs[str(i)] = {"url": users_url(clause) + "&$count=true", "headers": {"ConsistencyLevel": "eventual"}}
-    proxy_failed = 0
-    for rid, (status, body) in run_all(auth, proxy_specs, args.workers, "proxy address match").items():
-        proxy_failed += status != 200
-        users = body.get("value", []) if status == 200 else []
-        if users and users[0].get("userPrincipalName"):
-            upn = users[0]["userPrincipalName"]
-            tried[int(rid)].append(upn)
-            found[int(rid)] = (users[0], upn)
-    if proxy_failed:
-        print(f"  proxy address match: {proxy_failed} requests failed (those members stay unmatched)")
-
-    # 3. Supervisor and groups for every matched account.
-    ids = {user["id"] for user, _ in found.values()}
-    manager_specs = {f"m{uid}": {"url": f"/users/{uid}/manager?$select=mail,department,displayName,givenName,surname"} for uid in ids}
-    group_specs = {f"g{uid}": {"url": f"/users/{uid}/memberOf?$select=id,displayName&$top=999"} for uid in ids}
-    extra = run_all(auth, {**manager_specs, **group_specs}, args.workers, "supervisors and groups")
-
     run_date = date.today()
-    rows, errors, names, netids, group_names, details = [], [], [], [], {}, []
-    for i, member in enumerate(members):
-        emails = tried[i]
-        row = {"Username": member.get("Username", ""), "Email": member.get("Email", ""), "Name": member.get("Name", ""),
-               "EmailsTried": ", ".join(emails)[:500], "EntraID_Status": 0, "ManagerEmail": "",
-               "ManagerDepartment": "", "UserDepartment": "", "WorkingEmail": "", "Groups": "",
-               "updated_date": run_date.isoformat()}
-        if i in found:
-            user, used = found[i]
-            m_status, m_body = extra.get(f"m{user['id']}", (404, {}))
-            g_status, g_body = extra.get(f"g{user['id']}", (404, {}))
-            if m_status in (429,) or g_status in (429,):
-                errors.append(row["Username"])
-            groups = get_all_pages(auth, None, g_body) if g_status == 200 else []
-            group_names.update({g["id"]: g["displayName"] for g in groups if g.get("id") and g.get("displayName")})
-            row.update({
-                "EntraID_Status": 1,
-                "UserDepartment": user.get("department") or "",
-                "WorkingEmail": used,
-                "ManagerEmail": (m_body.get("mail") or "") if m_status == 200 else "",
-                "ManagerDepartment": (m_body.get("department") or "") if m_status == 200 else "",
-                "Groups": ", ".join(g["id"] for g in groups),   # never cut: a dropped affiliation group reads as "departed"
-            })
-            names.append((member_key(row["Username"], suffix), user.get("givenName"), user.get("surname"), user.get("displayName")))
-            details += [(row["Username"], f, detail_value(user, f)) for f in DETAIL_FIELDS]
-            if user.get("userPrincipalName"):
-                netids.append((row["Username"], user["userPrincipalName"]))
-            if m_status == 200 and m_body.get("mail"):
-                names.append((m_body["mail"], m_body.get("givenName"), m_body.get("surname"), m_body.get("displayName")))
-        rows.append(row)
+    found = lookup(auth, members, domain, suffix, args.workers)
+    rows, errors, names, netids, group_names, details = (found[k] for k in ("rows", "errors", "names", "netids", "group_names", "details"))
 
     os.makedirs(os.path.dirname(os.path.abspath(args.output_csv_path)), exist_ok=True)
     with open(args.output_csv_path, "w", newline="", encoding="utf-8") as fh:

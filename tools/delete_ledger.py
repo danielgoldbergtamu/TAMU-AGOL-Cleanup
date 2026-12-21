@@ -170,15 +170,21 @@ def dry_run(args):
         delete_live.ensure_columns(con)
         if s[2] != "delete":
             return dry_run_op(args, con, s[2], kind, rows, protected, now, run_id)
-        paths = path_of(kind, rows, args.serve, con, now.date()) if args.serve else {}
-        held = delete_live.facts_for(args.serve).hold if args.serve else (lambda _: None)
+        # the set's owners looked up again in Entra, now, and stored (DELETE_EntraRecheck): the dry run shows what the live
+        # run's own recheck would find (kubernetes-config#345, D-0206)
+        facts = (delete_live.recheck_owners(delete_live.set_owners(kind, rows), delete_live.facts_for(args.serve), args.db,
+                                            args.set, run_id, "dry-run", now, con=con)[0] if args.serve else None)
+        paths = path_of(kind, rows, args.serve, con, now.date(), facts) if args.serve else {}
+        held = facts.hold if facts else (lambda _: None)
         works = works_picture(con, args.set, run_id, kind)
         out = []
         for r_ in rows:
             tid, title, owner, typ, state, action, why = plan(kind, r_, protected)
             path, note, notice_over = paths.get((owner or "").strip().lower(), ("", "", True))
             has_items = kind == "items" or num(r_.get("lb_items")) > 0
-            if action == "would delete" and held(owner or ""):
+            if action == "would delete" and facts and facts.current(owner or ""):   # as the live run: left alone
+                action, why = "would skip", "the owner is current on this run's Entra recheck"
+            elif action == "would delete" and held(owner or ""):
                 action, why = "would skip", held(owner or "")
             elif action == "would delete" and path == "normal" and not notice_over:
                 action, why = "would skip", f"the 30-day notice is not over (normal path: {note})"
@@ -190,6 +196,8 @@ def dry_run(args):
                 why += "; unreachable owner: no week, no notice"
             if action in ("would delete", "would make private"):
                 why += works(tid)
+            if facts:   # the run's own Entra lookup of the owner (kubernetes-config#345): stored in DELETE_EntraRecheck
+                why += delete_live.entra_note(facts, owner or "")
             out.append([args.set, run_id, "dry-run", kind[:-1], tid, title, owner, typ, num(r_.get("feature_gb")), num(r_.get("file_gb")),
                         state, action, "not run (dry run)", why, now, path, None, None])
         con.executemany(f"INSERT INTO DELETE_Action ({', '.join(delete_live.ACTION_COLUMNS)}) VALUES ({', '.join('?' * len(delete_live.ACTION_COLUMNS))})", out)
@@ -230,8 +238,9 @@ def dry_run_op(args, con, operation, kind, rows, protected, now, run_id):
     if not args.serve:
         raise SystemExit("A make-private or disable dry run needs --serve (today's site database), to leave out current accounts. "
                          "Nothing was recorded.")
-    facts = delete_live.facts_for(args.serve)
-    paths = path_of(kind, rows, args.serve, con, now.date())
+    facts, _ = delete_live.recheck_owners(delete_live.set_owners(kind, rows), delete_live.facts_for(args.serve), args.db,
+                                          args.set, run_id, "dry-run", now, con=con)
+    paths = path_of(kind, rows, args.serve, con, now.date(), facts)
 
     def shared(owner):
         if facts.shared_items is None:
@@ -245,7 +254,7 @@ def dry_run_op(args, con, operation, kind, rows, protected, now, run_id):
         if owner.lower() in protected or (a.get("protected") or "").strip() not in ("", "None", "false", "False"):
             action, why = "would skip", "protected account"
         elif facts.current(owner):
-            action, why = "would skip", "current on the site's Entra lookup"
+            action, why = "would skip", "current on this run's Entra recheck"
         elif facts.hold(owner):
             action, why = "would skip", facts.hold(owner)
         elif operation == "disable":
@@ -262,11 +271,12 @@ def dry_run_op(args, con, operation, kind, rows, protected, now, run_id):
     print(f"Dry run {run_id} of {operation} set {args.set}: {would} would be changed, {len(out) - would} skipped. Nothing was changed.")
 
 
-def path_of(kind, rows, serve, con, today):
-    """{owner (lower): (path, why not unreachable, 30-day notice over)} from the site's database (the live run decides
-    again from ArcGIS Online and a fresh Lifeboat recheck, item by item: D-0196)."""
+def path_of(kind, rows, serve, con, today, facts=None):
+    """{owner (lower): (path, why not unreachable, 30-day notice over)} from the site's database, with the run's Entra
+    recheck applied when facts are given (the live run decides again from ArcGIS Online, its own Entra recheck and a
+    fresh Lifeboat recheck, item by item: D-0196, D-0206)."""
     import delete_live
-    facts = delete_live.facts_for(serve)
+    facts = facts or delete_live.facts_for(serve)
     owners = {(r.get("owner") if kind == "items" else r.get("user") or r.get("key") or "").strip().lower() for r in rows}
     owned = {}
     for i, w in facts.item_owner.items():
@@ -381,7 +391,7 @@ def main(argv=None):
     l_.add_argument("--set", required=True)
     l_.add_argument("--csv", required=True)
     l_.add_argument("--serve", default="postgres",
-                    help="where the facts are read: postgres (default: the cluster's, holding today's Entra lookup) or a DuckDB "
+                    help="where the facts are read: postgres (default: the cluster's; the set's owners are looked up again in Entra by the run) or a DuckDB "
                          "file holding the same tables (the tests)")
     l_.add_argument("--confirm", required=True, help="the set id again")
     l_.add_argument("--cap", type=int, default=200, help="most changes (made private, deleted) in this run")

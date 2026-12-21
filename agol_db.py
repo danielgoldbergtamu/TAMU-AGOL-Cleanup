@@ -72,6 +72,21 @@ def searched_as_org(emails_tried, domain=None):
     return False
 
 
+def classify(entra_status, groups, emails_tried, current_ids, tied=False):
+    """An account's classification from one Entra lookup row: "current", "no current affiliation", "not in Entra" or
+    NOT_IDENTIFIED. entra_status: EntraID_Status (1 when found); groups: the Groups column (ids, comma-separated);
+    current_ids: the ids of the current-affiliation groups (current_groups); tied: the account is tied to a person (a
+    NetID once matched, or account_owners.csv). The site (dashboard/build_dashboard_data.py) and the delete tools' recheck
+    of a set's owners (tools/delete_live.py, kubernetes-config#345) both use it."""
+    if str(entra_status).strip() not in ("1", "True"):
+        # searched only by an address outside the organization, and tied to nobody: unknown, not absent
+        if not searched_as_org(emails_tried) and not tied:
+            return NOT_IDENTIFIED
+        return "not in Entra"
+    found = {x.strip().lower() for x in (groups or "").split(",") if x.strip()}
+    return "current" if found & set(current_ids) else "no current affiliation"
+
+
 CURRENT_GROUPS_FILE = "current_affiliation_groups.csv"
 # Groups that count as current by their name, at every campus and agency (the maintainer, 7 December 2026, deciding
 # kubernetes-config#249: "employee:*:active, member:instructor:current/future and student:enrolled are all groups
@@ -81,13 +96,9 @@ CURRENT_GROUP_PATTERNS = (r"^Affiliation - employee:[^:@]+:active@", r"^Affiliat
                           r"^Affiliation - student:enrolled:[^@]*@")
 
 
-def current_groups(con):
-    """[(group name, group id (lower))] of the Entra groups whose members count as currently affiliated: from
-    AGOL_CONFIG_DIR/current_affiliation_groups.csv, the reviewed list (7 December 2026: kept in the private repository
-    so a change is reviewed and reaches the cluster with the other lookup tables), else the database's
-    Whitelisted_EntraID_Groups table, which it replaces. Columns: Group Name, ID, added_on, said_by."""
+def reviewed_current_groups():
+    """[(group name, group id (lower))] from AGOL_CONFIG_DIR/current_affiliation_groups.csv; none without the file."""
     import csv
-    import re
     out = []
     path = os.path.join(config_dir(), CURRENT_GROUPS_FILE)
     if os.path.exists(path):
@@ -95,6 +106,21 @@ def current_groups(con):
             row = {k: (v or "").strip() for k, v in row.items() if k}
             if row.get("ID"):
                 out.append((row.get("Group Name", ""), row["ID"].lower()))
+    return out
+
+
+def current_by_name(name):
+    """Whether a group's name says its members are current (CURRENT_GROUP_PATTERNS)."""
+    import re
+    return any(re.match(p, str(name or "")) for p in CURRENT_GROUP_PATTERNS)
+
+
+def current_groups(con):
+    """[(group name, group id (lower))] of the Entra groups whose members count as currently affiliated: from
+    AGOL_CONFIG_DIR/current_affiliation_groups.csv, the reviewed list (7 December 2026: kept in the private repository
+    so a change is reviewed and reaches the cluster with the other lookup tables), else the database's
+    Whitelisted_EntraID_Groups table, which it replaces. Columns: Group Name, ID, added_on, said_by."""
+    out = reviewed_current_groups()
     if not out and exists(con, "Whitelisted_EntraID_Groups"):
         out = [(str(n), str(i).strip().lower()) for n, i in con.execute('SELECT "Group Name", ID FROM Whitelisted_EntraID_Groups').fetchall()]
     # and every group whose name matches CURRENT_GROUP_PATTERNS, by the names the Entra lookups have recorded
@@ -103,7 +129,7 @@ def current_groups(con):
         if exists(con, table):
             for n, i in con.execute(f"SELECT DISTINCT {name}, {gid} FROM {table}").fetchall():
                 i = str(i or "").strip().lower()
-                if i and i not in have and any(re.match(p, str(n or "")) for p in CURRENT_GROUP_PATTERNS):
+                if i and i not in have and current_by_name(n):
                     out.append((str(n), i))
                     have.add(i)
     return out

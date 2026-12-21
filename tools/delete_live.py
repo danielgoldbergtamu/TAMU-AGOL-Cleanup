@@ -9,8 +9,11 @@ It refuses unless:
   - the set is recorded (delete_ledger.py new-set), the file given is that file (same SHA-256), and today's dry run of it
     exists;
   - --confirm repeats the set id;
-  - the site's database (--serve: the cluster's Postgres by default, or a DuckDB file holding the same tables) holds today's
-    Entra lookup (rule 6: snapshots go stale).
+  - every owner in the set is looked up again in Entra by this run itself (recheck_owners: the maintainer's Microsoft
+    sign-in, only the set's owners, seconds), and each result is stored in the ledger (DELETE_EntraRecheck) with its
+    time. That replaces waiting for a full lookup and a daily run on a delete day (kubernetes-config#345; D-0206, 21
+    December 2026: "1a - but we need to store the results of the lookup so that they are marked as fresh"). The run's
+    decisions read the recheck, not the site's older lookup (rule 6: snapshots go stale).
 
 Then, in order:
   1  the Lifeboat is checked again for every owner in the set (tools/lifeboat_check.py --owners --recheck, every year),
@@ -32,6 +35,7 @@ Every target gets a DELETE_Action row (phase deprecate or live: what was done, t
 it relied on) and a line in reports/runs/<run id>/results.csv. The protected list is read again before each
 change. At most --cap changes per run.
 """
+import copy
 import csv
 import datetime
 import json
@@ -147,7 +151,24 @@ class Facts:
                                              WHERE "share level" IN ('org', 'public') AND COALESCE("in recycle bin", 'No') <> 'Yes'
                                              ORDER BY "owner", "item id"''').fetchall():
                 self.shared_items.setdefault(norm(owner), []).append(iid)
-        self.lookup_day = None
+        # for the recheck of a set's owners (recheck_owners): what the site classifies by (agol_db.current_groups: the
+        # reviewed list, else Whitelisted_EntraID_Groups, and every group named as current), read here so it works on
+        # Postgres as on DuckDB; the accounts tied to a person; the groups' recorded names
+        self.group_names = {}
+        for table, gid, name in (("hist_entragroupnames", "groupid", "name"), ("entra_group", "group_id", "name")):
+            if table in tabs:
+                for i, n in con.execute(f"SELECT {gid}, {name} FROM {tabs[table]}").fetchall():
+                    if i and n:
+                        self.group_names[str(i).strip().lower()] = str(n).strip()
+        self.current_ids = {i for _, i in db.reviewed_current_groups()}
+        if not self.current_ids and "whitelisted_entraid_groups" in tabs:
+            self.current_ids = {str(i).strip().lower() for (i,) in con.execute(f'SELECT id FROM {tabs["whitelisted_entraid_groups"]}').fetchall() if i}
+        self.current_ids |= {i for i, n in self.group_names.items() if db.current_by_name(n)}
+        self.tied = {link["account"] for link in db.account_owner_links()}
+        if "hist_accountnetids" in tabs:
+            self.tied |= {norm(u) for (u,) in con.execute(f"SELECT username FROM {tabs['hist_accountnetids']}").fetchall()}
+        self.rechecked = {}   # owner (lower) -> the time this run looked it up again in Entra (with_recheck)
+        self.lookup_day = None   # the site's newest full lookup, for messages only: a run's decisions use its own recheck
         if "_meta" in tabs:
             stamps = [v.rsplit(" at ", 1)[-1] for (v,) in con.execute("SELECT value FROM _meta WHERE key LIKE 'entra_ingested:%'").fetchall()]
             days = [datetime.date.fromisoformat(s[:10]) for s in stamps if len(s) >= 10]
@@ -166,6 +187,106 @@ class Facts:
         if self.account(user).get("classification") == db.NOT_IDENTIFIED:
             return "not identified: only an address outside TAMU could be searched in Entra (tie the account to its owner)"
         return self.held.get(norm(user))
+
+    def with_recheck(self, results):
+        """A copy of these facts in which each rechecked owner's classification, supervisor and hold are this run's
+        (results: recheck rows, as recheck_owners makes them). The site's facts are left as they were."""
+        f = copy.copy(self)
+        f.accounts, f.held, f.rechecked = dict(self.accounts), dict(self.held), dict(self.rechecked)
+        for r in results:
+            k = norm(r["owner"])
+            a = dict(f.accounts.get(k) or {"key": r["owner"], "user": r["owner"], "email": r.get("email") or ""})
+            a["classification"] = r["classification"]
+            if r.get("supervisor_email"):   # a supervisor in Entra now: not unreachable (HIST_Supervisors keeps the old ones)
+                a["supervisor"] = r["supervisor_email"]
+            f.accounts[k] = a
+            if r.get("hold_reason"):
+                f.held[k] = r["hold_reason"]
+            else:
+                f.held.pop(k, None)
+            f.rechecked[k] = r["checked_at"]
+        return f
+
+
+RECHECK_COLUMNS = ["checked_at", "set_id", "run_id", "phase", "owner", "email", "emails_tried", "found", "classification",
+                   "site_classification", "hold_reason", "supervisor_email", "user_department", "working_email", "group_ids",
+                   "group_names"]
+RECHECK_SCHEMA = ("""CREATE TABLE IF NOT EXISTS DELETE_EntraRecheck (
+    checked_at TIMESTAMP, set_id VARCHAR, run_id VARCHAR, phase VARCHAR, owner VARCHAR, email VARCHAR, emails_tried VARCHAR,
+    found BOOLEAN, classification VARCHAR, site_classification VARCHAR, hold_reason VARCHAR, supervisor_email VARCHAR,
+    user_department VARCHAR, working_email VARCHAR, group_ids VARCHAR, group_names VARCHAR)""")
+
+
+def entra_lookup(members):
+    """The real lookup: TAMU_AGOL_EntraID.recheck (the maintainer's Microsoft sign-in; a saved one is reused)."""
+    import TAMU_AGOL_EntraID
+    return TAMU_AGOL_EntraID.recheck(members)
+
+
+ENTRA_LOOKUP = entra_lookup   # the tests put a fake here: nothing in them signs in
+
+
+def recheck_owners(owners, facts, ledger_db, set_id, run_id, phase, now, lookup=None, con=None):
+    """Looks up these owners again in Entra, now, and stores each result in DELETE_EntraRecheck (append-only, copied to
+    Postgres with the rest of the ledger). Returns (the facts with the recheck applied, the rows). Refuses the run when
+    the lookup cannot be made (no sign-in, no network) or leaves an owner unchecked (throttled): a set is never run on
+    the site's older lookup (kubernetes-config#345, D-0206)."""
+    owners = sorted({norm(o) for o in owners if norm(o)})
+    if not owners:
+        return facts, []
+    members = [{"Username": facts.account(o).get("user") or o, "Email": facts.account(o).get("email") or "", "Name": ""} for o in owners]
+    print(f"Entra: looking up again the {len(owners)} owner{'s' if len(owners) != 1 else ''} of the set (sign in if asked)...", flush=True)
+    try:
+        found = (lookup or ENTRA_LOOKUP)(members)
+    except Exception as e:
+        refuse(f"the Entra recheck of the set's owners could not be made ({type(e).__name__}: {str(e)[:200]}).")
+    by_user = {norm(r.get("Username")): r for r in found.get("rows", [])}
+    throttled = {norm(u) for u in list(found.get("errors", [])) + list(found.get("unread", []))}
+    missing = [o for o in owners if o not in by_user or o in throttled]
+    if missing:
+        refuse(f"the Entra recheck did not complete for {len(missing)} owner(s): {', '.join(missing[:10])}.")
+    names = {**facts.group_names, **{str(k).lower(): v for k, v in (found.get("group_names") or {}).items()}}
+    import entra_hold
+    out = []
+    for o in owners:
+        r = by_user[o]
+        gids = [g.strip().lower() for g in (r.get("Groups") or "").split(",") if g.strip()]
+        current_ids = set(facts.current_ids) | {g for g in gids if db.current_by_name(names.get(g))}
+        cls = db.classify(r.get("EntraID_Status"), r.get("Groups"), r.get("EmailsTried"), current_ids, o in facts.tied)
+        hold = None
+        if cls != "current":
+            hold = entra_hold.hold_reason([names[g] for g in gids if g in names])
+        out.append({"checked_at": now, "set_id": set_id, "run_id": run_id, "phase": phase, "owner": o, "email": members[owners.index(o)]["Email"],
+                    "emails_tried": r.get("EmailsTried") or "", "found": str(r.get("EntraID_Status")).strip() in ("1", "True"),
+                    "classification": cls, "site_classification": facts.account(o).get("classification") or "not in the site",
+                    "hold_reason": hold, "supervisor_email": r.get("ManagerEmail") or "", "user_department": r.get("UserDepartment") or "",
+                    "working_email": r.get("WorkingEmail") or "", "group_ids": ",".join(gids),
+                    "group_names": json.dumps({g: names[g] for g in gids if g in names}, sort_keys=True)})
+    def store(c):
+        c.execute(RECHECK_SCHEMA)
+        c.executemany(f"INSERT INTO DELETE_EntraRecheck ({', '.join(RECHECK_COLUMNS)}) VALUES ({', '.join('?' * len(RECHECK_COLUMNS))})",
+                      [[o_[col] for col in RECHECK_COLUMNS] for o_ in out])
+    if con is not None:   # the caller's open ledger connection (a dry run)
+        store(con)
+    else:
+        from delete_ledger import connect
+        with connect(ledger_db) as c:
+            store(c)
+    for o_ in out:
+        changed = "" if o_["classification"] == o_["site_classification"] else f" (the site had: {o_['site_classification']})"
+        print(f"  {o_['owner']}: {o_['classification']}{changed}" + (f"; {o_['hold_reason']}" if o_["hold_reason"] else "")
+              + (f"; supervisor {o_['supervisor_email']}" if o_["supervisor_email"] else ""), flush=True)
+    return facts.with_recheck(out), out
+
+
+def entra_note(facts, owner):
+    """What each DELETE_Action row says of the Entra recheck its owner's decision used (DELETE_EntraRecheck holds the rest)."""
+    at = facts.rechecked.get(norm(owner))
+    return f"; Entra rechecked {at:%Y-%m-%d %H:%M}: {facts.account(owner).get('classification')}" if at else ""
+
+
+def set_owners(kind, rows):
+    return [(r.get("owner") if kind == "items" else r.get("user") or r.get("key") or "") for r in rows]
 
 
 def as_date(v):
@@ -320,8 +441,9 @@ def refuse(msg):
     raise SystemExit(f"REFUSED: {msg} Nothing was changed.")
 
 
-def preflight(set_id, csv_path, ledger_db, serve, confirm, today, operations):
-    """The checks every live run makes first. Returns (kind, rows, facts)."""
+def preflight(set_id, csv_path, ledger_db, serve, confirm, today, operations, run_id=None, now=None, phase="live"):
+    """The checks every live run makes first, then the Entra recheck of the set's owners (recheck_owners). Returns
+    (kind, rows, facts), the facts with this run's recheck applied."""
     from delete_ledger import connect, read_set_file
     if confirm != set_id:
         refuse(f"--confirm must repeat the set id ({set_id}).")
@@ -338,9 +460,8 @@ def preflight(set_id, csv_path, ledger_db, serve, confirm, today, operations):
         if not con.execute("SELECT 1 FROM DELETE_Action WHERE set_id = ? AND phase = 'dry-run' AND CAST(acted_at AS DATE) = ?",
                            [set_id, today]).fetchone():
             refuse("no dry run of this set today. Run delete_ledger.py dry-run first.")
-    facts = facts_for(serve)
-    if facts.lookup_day != today:
-        refuse(f"the site's database is from the Entra lookup of {facts.lookup_day}, not today. Wait for today's daily run to copy it.")
+    facts, _ = recheck_owners(set_owners(kind, rows), facts_for(serve), ledger_db, set_id, run_id, phase,
+                              now or datetime.datetime.combine(today, datetime.datetime.now().time()))
     return kind, rows, facts
 
 
@@ -395,7 +516,8 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
     bad = [o for o in overrides if o not in OVERRIDABLE]
     if bad:
         refuse(f"cannot override {', '.join(bad)}: only {', '.join(OVERRIDABLE)} (a failed Lifeboat recheck never).")
-    kind, rows, facts = preflight(set_id, csv_path, ledger_db, serve, confirm, today, ("delete",))
+    run_id = f"{now:%Y%m%d-%H%M%S}-live"
+    kind, rows, facts = preflight(set_id, csv_path, ledger_db, serve, confirm, today, ("delete",), run_id, now)
     with connect(ledger_db) as con:
         deprecated = {t: at for t, at in con.execute(
             "SELECT target_id, MAX(acted_at) FROM DELETE_Action WHERE set_id = ? AND phase = 'deprecate' AND result = 'made private' "
@@ -406,7 +528,6 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
 
     if agol is None:
         agol = ArcGIS(db.agol_gis(personal=True))
-    run_id = f"{now:%Y%m%d-%H%M%S}-live"
     out_dir = out_dir or os.path.join(db.reports_dir(), "runs", run_id)
     os.makedirs(out_dir, exist_ok=True)
 
@@ -448,7 +569,7 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
 
     def record(kind_, tid, title, owner, typ, state, action, result, message, phase, path, ev):
         out.append(dict(zip(ACTION_COLUMNS, [set_id, run_id, phase, kind_, tid, title, owner, typ, 0.0, 0.0, state, action, result,
-                                             message, datetime.datetime.now(), path, ev])))
+                                             message + entra_note(facts, owner), datetime.datetime.now(), path, ev])))
 
     def allowed():
         if changes[0] >= cap:
@@ -469,9 +590,9 @@ def run(set_id, csv_path, ledger_db, serve, confirm, agol=None, recheck=lifeboat
             continue
         if facts.current(k) and "current-owner" not in overrides:
             for iid in a["items"]:
-                record("item", iid, "", a["name"], "", "", "none", "skipped", "the owner is current on today's Entra lookup", "live", "", None)
+                record("item", iid, "", a["name"], "", "", "none", "skipped", "the owner is current on this run's Entra recheck", "live", "", None)
             if kind == "accounts":
-                record("account", a["name"], "", a["name"], "account", "", "none", "skipped", "current on today's Entra lookup", "live", "", None)
+                record("account", a["name"], "", a["name"], "account", "", "none", "skipped", "current on this run's Entra recheck", "live", "", None)
             continue
         if facts.hold(k):   # never overridden: only owners known for certain to be gone
             for iid in a["items"]:
@@ -649,7 +770,8 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
     with the organization or the public (read_all reads every item instead); each is read again before it is changed."""
     from delete_ledger import connect
     now = now or datetime.datetime.now()
-    kind, rows, facts = preflight(set_id, csv_path, ledger_db, serve, confirm, now.date(), (operation,))
+    run_id = f"{now:%Y%m%d-%H%M%S}-{operation}"
+    kind, rows, facts = preflight(set_id, csv_path, ledger_db, serve, confirm, now.date(), (operation,), run_id, now, operation)
     protected = db.protected_accounts if protected is None else protected
     if kind == "items" and operation == "disable":
         refuse("a disable set lists accounts, not items.")
@@ -661,7 +783,6 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
                QUALIFY ROW_NUMBER() OVER (PARTITION BY target_id ORDER BY acted_at DESC) = 1""", [set_id]).fetchall()
                 if r in ("made private", "disabled")}
     agol = agol or ArcGIS(db.agol_gis(personal=True))
-    run_id = f"{now:%Y%m%d-%H%M%S}-{operation}"
     out_dir = out_dir or os.path.join(db.reports_dir(), "runs", run_id)
     os.makedirs(out_dir, exist_ok=True)
     checks = latest_account_checks(ledger_db)
@@ -672,7 +793,8 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
     def record(kind_, tid, title, owner, typ, action, result, message, path="", ev=None, before=None):
         out.append({"set_id": set_id, "run_id": run_id, "phase": "live", "target_kind": kind_, "target_id": tid, "title": title,
                     "owner": owner, "item_type": typ, "feature_gb": 0.0, "file_gb": 0.0, "lifeboat_state": "", "action": action,
-                    "result": result, "message": message, "acted_at": datetime.datetime.now(), "path": path, "evidence_sha256": ev,
+                    "result": result, "message": message + entra_note(facts, owner), "acted_at": datetime.datetime.now(), "path": path,
+                    "evidence_sha256": ev,
                     "before_state": json.dumps(before) if before is not None else None})
 
     def allowed():
@@ -700,7 +822,7 @@ def run_op(set_id, csv_path, ledger_db, serve, confirm, operation, agol=None, no
             record("account", a["name"], "", a["name"], "account", "none", "skipped", "protected account", path, ev)
             continue
         if facts.current(k):
-            record("account", a["name"], "", a["name"], "account", "none", "skipped", "current on today's Entra lookup", path, ev)
+            record("account", a["name"], "", a["name"], "account", "none", "skipped", "current on this run's Entra recheck", path, ev)
             continue
         if facts.hold(k):
             record("account", a["name"], "", a["name"], "account", "none", "skipped", facts.hold(k), path, ev)

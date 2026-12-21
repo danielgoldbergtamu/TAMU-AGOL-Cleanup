@@ -118,13 +118,26 @@ maintainer's workstation only, never from the cluster or the pipeline:
 2. `delete_ledger.py dry-run` records what would happen, and which path each owner takes. Since phase 5
    (kubernetes-config#289, D-0182) the facts about accounts and items come from the cluster's Postgres, through a
    `kubectl port-forward` the tool opens itself (`--serve postgres`, the default). `--serve <file>` takes a DuckDB
-   file holding the same tables, for the tests; the published copy is no longer made (phase 6, D-0184).
+   file holding the same tables, for the tests; the published copy is no longer made (phase 6, D-0184). The dry run
+   first looks up the set's owners again in Entra (the next paragraph) and decides by that.
 3. **Only after the maintainer's go-ahead in chat for this set and this run:**
    `delete_ledger.py live --set <id> --csv <file> --confirm <id>`. It refuses without today's dry run, without
-   facts from today's Entra lookup (the daily run that took it in must have run), or without the set id repeated. It rechecks the Lifeboat for every owner
+   its own Entra recheck of every owner in the set, or without the set id repeated. It rechecks the Lifeboat for every owner
    in the set, reads each item again, and signs in with the ArcGIS Pro sign-in. Items go to the recycle bin unless
    `--permanent`; at most `--cap` (200) changes; `--limit 1` for the restore test. Normal-path items are made private
    in the first run and deleted by a run at least 7 days later.
+
+**The Entra recheck** (kubernetes-config#345; D-0206, 21 December 2026: "1a - but we need to store the results of the
+lookup so that they are marked as fresh"). `dry-run`, `live` and the make-private and disable runs look up only the set's
+owners in Entra themselves, at the start, with the maintainer's Microsoft sign-in (the saved one, else the browser:
+`TAMU_AGOL_EntraID.recheck`, the same matching as the weekly lookup, User.Read.All only). Each result is stored with its
+time in the ledger's append-only `DELETE_EntraRecheck` (copied to Postgres `ledger` with the rest), and the run decides
+by it, not by the site's older lookup: an owner now current is skipped; an owner held by an Entra group (affiliate or
+member only) or not identified is skipped; "not in Entra" stays the confirmation for unreachable owners. Classification
+and holds use the site's own rules (`agol_db.classify`, `entra_hold.hold_reason`) and current-group list. If the sign-in or
+the lookup fails, or an owner's lookup is throttled or their groups cannot be read, the run refuses and changes nothing.
+Every `DELETE_Action` row ends with the recheck it used ("Entra rechecked <time>: <classification>"). A delete day no
+longer waits for a full lookup and the daily run. Showing the rechecks on the site comes after kubernetes-config#347.
 
 **Overrides and restores** (kubernetes-config#241; decided 7 December 2026, 1A 2A 3B). `live --override
 notice,week,current-owner` waives, for that run only, the 30-day notice, the private-and-wait week, and the rule that a

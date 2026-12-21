@@ -33,5 +33,14 @@ def held_accounts(con):
         n = names.get(gid, "")
         if n.lower().startswith("affiliation - "):
             groups.setdefault(key, set()).add(n.lower())
-    return {k: ("affiliate only in Entra" if "affiliation - affiliate" in g else "member only in Entra") + ": held (7 December 2026)"
-            for k, g in groups.items() if g <= set(HOLD_GROUPS)}
+    return {k: hold_reason(g) for k, g in groups.items() if hold_reason(g)}
+
+
+def hold_reason(group_names):
+    """Why an account in these Entra groups (names; any case) is held, or None: when every "Affiliation - ..." group
+    among them is one of HOLD_GROUPS. held_accounts and the delete tools' recheck of a set's owners (kubernetes-config#345)
+    both use it."""
+    g = {str(n).strip().lower() for n in group_names if str(n).strip().lower().startswith("affiliation - ")}
+    if not g or not g <= set(HOLD_GROUPS):
+        return None
+    return ("affiliate only in Entra" if "affiliation - affiliate" in g else "member only in Entra") + ": held (7 December 2026)"

@@ -1,5 +1,5 @@
-"""Tests of the live delete step (tools/delete_live.py) against a fake ArcGIS Online and made-up data. Nothing here
-signs in anywhere. Run: .venv-web/Scripts/python.exe tests/test_delete_live.py"""
+"""Tests of the live delete step (tools/delete_live.py) against a fake ArcGIS Online, a fake Entra lookup and made-up
+data. Nothing here signs in anywhere. Run: .venv-web/Scripts/python.exe tests/test_delete_live.py"""
 import datetime
 import json
 import os
@@ -37,6 +37,7 @@ def serve_db(path):
         ("empty_tamu", "empty@tamu.edu", "not in Entra", "listed for removal", "", "", None, "2016-01-01"),  # made-up addresses: leak-check: allow
     ]
     c.executemany("INSERT INTO DASH_Account VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [(r[0], r[0], *r[1:]) for r in rows])
+    SITE_CLASS.update({r[0]: r[2] for r in rows})
     c.execute("CREATE TABLE HIST_Supervisors (UserEmail VARCHAR, ManagerEmail VARCHAR)")
     c.execute("INSERT INTO HIST_Supervisors VALUES ('sup@tamu.edu', 'boss@tamu.edu'), ('gone@tamu.edu', '')")  # made-up addresses: leak-check: allow
     c.execute("CREATE TABLE LIFEBOAT_Check (item_id VARCHAR, owner BOOLEAN, item_owner VARCHAR, detail VARCHAR, group_ids VARCHAR, checked_at TIMESTAMP)")
@@ -44,9 +45,34 @@ def serve_db(path):
     c.execute("INSERT INTO LIFEBOAT_Check VALUES ('pv_view', false, 'gone_tamu', ?, '[]', ?)", [json.dumps({"depends_on": ["pv_src"]}), NOW])
     c.execute("CREATE TABLE AGOL_Group (group_id VARCHAR, members VARCHAR, read_at TIMESTAMP)")
     c.execute("INSERT INTO AGOL_Group VALUES ('g_cur', ?, ?)", [json.dumps(["boss", "gone_tamu"]), NOW])
+    # the groups' recorded names: one current by its name, one that holds (affiliate only)
+    c.execute("CREATE TABLE ENTRA_Group (group_id VARCHAR, name VARCHAR)")
+    c.execute("INSERT INTO ENTRA_Group VALUES ('g-current', 'Affiliation - employee:staff:active@x'), ('g-affil', 'Affiliation - affiliate')")
     c.execute("CREATE TABLE _meta (key VARCHAR, value VARCHAR)")
     c.execute("INSERT INTO _meta VALUES ('entra_ingested:x', ?)", [f"/data/entra-inbox/x.csv at {TODAY} 06:41"])
     c.close()
+
+
+SITE_CLASS = {}   # account -> its classification on the made-up site
+ENTRA = {}        # account -> what the fake Entra recheck finds: {"found", "groups", "manager"}; else as the site says
+ENTRA_CALLS = []
+
+
+def fake_entra(members):
+    """A made-up Graph lookup (TAMU_AGOL_EntraID.recheck's result), so nothing here signs in. "fail" in ENTRA raises;
+    "throttle" lists those accounts as throttled."""
+    ENTRA_CALLS.append(sorted(m["Username"].lower() for m in members))
+    if ENTRA.get("fail"):
+        raise RuntimeError("sign-in cancelled")
+    rows = []
+    for m in members:
+        u = m["Username"].lower()
+        site = SITE_CLASS.get(u)
+        e = ENTRA.get(u) or {"found": site in ("current", "no current affiliation"), "groups": ["g-current"] if site == "current" else []}
+        rows.append({"Username": m["Username"], "Email": m["Email"], "EmailsTried": f"{u}@tamu.edu",  # made-up addresses: leak-check: allow
+                     "EntraID_Status": 1 if e["found"] else 0, "Groups": ", ".join(e.get("groups", [])),
+                     "ManagerEmail": e.get("manager", ""), "UserDepartment": "", "WorkingEmail": ""})
+    return {"rows": rows, "errors": list(ENTRA.get("throttle", [])), "unread": [], "group_names": {}}
 
 
 class Fake:
@@ -156,6 +182,9 @@ def results(out):
 def main():
     tmp = tempfile.mkdtemp()
     os.environ["AGOL_REPORTS_DIR"] = tmp   # run logs (delete_ledger.main) go here, never into the real reports folder
+    os.environ["AGOL_CONFIG_DIR"] = tmp    # no private lists (current groups, owners, protected) from this machine
+    os.environ["ORG_EMAIL_DOMAIN"] = "tamu.edu"
+    delete_live.ENTRA_LOOKUP = fake_entra
     serve, ledger = os.path.join(tmp, "serve.duckdb"), os.path.join(tmp, "ledger.duckdb")
     serve_db(serve)
     facts = delete_live.Facts(serve)
@@ -258,13 +287,21 @@ def main():
                                 recheck=recheck_with({}, {"empty_tamu": False})))
     assert r[("empty_tamu", "live")][0] == "skipped" and "account check not complete" in r[("empty_tamu", "live")][2], r
 
-    # stale site database refused
-    serve_today(TODAY - datetime.timedelta(days=1))
-    try:
-        delete_live.run(sid, path, ledger, serve, sid, agol=fake3, now=NOW, protected=no_protected, out_dir=tmp, recheck=recheck_with({}, {}))
-        raise AssertionError("not refused")
-    except SystemExit as e:
-        assert "not today" in str(e)
+    # the Entra recheck (kubernetes-config#345, D-0206): an old site lookup no longer refuses the run; a recheck that
+    # cannot be made, or leaves an owner unchecked, does; each result is stored in DELETE_EntraRecheck
+    serve_today(TODAY - datetime.timedelta(days=10))
+    for setting, msg in [({"fail": True}, "could not be made"), ({"throttle": ["empty_tamu"]}, "did not complete")]:
+        ENTRA.clear()
+        ENTRA.update(setting)
+        before = len(fake3.log)
+        try:
+            delete_live.run(sid, path, ledger, serve, sid, agol=fake3, now=NOW, protected=no_protected, out_dir=tmp, recheck=recheck_with({}, {}))
+            raise AssertionError("not refused")
+        except SystemExit as e:
+            assert msg in str(e) and "Nothing was changed" in str(e), e
+        assert len(fake3.log) == before, "nothing changed in ArcGIS Online"
+    ENTRA.clear()
+    serve_today(TODAY)
     # make-private and disable (kubernetes-config#239): reversible, recorded with the state before, and undone
     serve_today(TODAY)
     fake4 = Fake({"q1": item("gone_tamu", "public", groups=["g1"]), "q2": item("gone_tamu", "org"), "q3": item("gone_tamu", "private"),
@@ -481,7 +518,73 @@ def main():
         assert "still in ArcGIS Online" in str(e), e
     r = results(delete_restore.restore(sid_own, "own1", ledger, sid_own, portals=P2(False), now=NOW, out_dir=tmp, again=True))
     assert r[("own1", "restore-check")][0] == "passed", r
+    entra_recheck(tmp, serve, no_protected)
     print("delete_live: all tests passed")
+
+
+def entra_recheck(tmp, serve, no_protected):
+    """The run decides by its own Entra recheck, not the site's lookup (kubernetes-config#345, D-0206)."""
+    ledger = os.path.join(tmp, "ledger-recheck.duckdb")
+    # the site says all four are not in Entra and long gone; Entra now says otherwise for three of them
+    ENTRA.clear()
+    ENTRA.update({"gone_tamu": {"found": False},                                   # still not in Entra: unreachable
+                  "empty_tamu": {"found": True, "groups": ["g-current"]},          # back: current
+                  "recent_tamu": {"found": True, "groups": ["g-affil"]},           # affiliate only: held
+                  "prot_tamu": {"found": False, "manager": "boss@tamu.edu"}})      # made-up addresses: leak-check: allow
+    items = {"r1": item("gone_tamu"), "r2": item("empty_tamu"), "r3": item("recent_tamu"), "r4": item("prot_tamu")}
+    users = {n: user(n, f"{n}@tamu.edu") for n in ("gone_tamu", "empty_tamu", "recent_tamu", "prot_tamu")}  # made-up addresses: leak-check: allow
+    fake = Fake(items, users)
+    sid, path = new_set(tmp, ledger, "recheck.csv", "item_id,owner,lifeboat_backup", [f"{i},{it['owner']},confirmed" for i, it in items.items()])
+
+    # the dry run rechecks and reports it
+    class A:
+        pass
+    a = A()
+    a.db, a.set, a.csv, a.serve = ledger, sid, path, serve
+    ENTRA_CALLS.clear()
+    works, delete_ledger.works_picture = delete_ledger.works_picture, lambda *_: (lambda _: "")   # it reads ArcGIS Online
+    try:
+        delete_ledger.dry_run(a)
+    finally:
+        delete_ledger.works_picture = works
+    assert ENTRA_CALLS == [sorted(users)], ENTRA_CALLS
+    c = delete_ledger.connect(ledger)
+    dry = {t: (act, why) for t, act, why in c.execute("SELECT target_id, action, message FROM DELETE_Action WHERE set_id = ? AND phase = 'dry-run' "
+                                                     "AND run_id <> 'dry'", [sid]).fetchall()}
+    c.close()
+    assert dry["r1"][0] == "would delete" and "unreachable owner" in dry["r1"][1] and "Entra rechecked" in dry["r1"][1], dry["r1"]
+    assert dry["r2"][0] == "would skip" and "current on this run's Entra recheck" in dry["r2"][1], dry["r2"]
+    assert dry["r3"][0] == "would skip" and "affiliate only" in dry["r3"][1], dry["r3"]
+
+    # the live run rechecks again, itself, and decides by it
+    ENTRA_CALLS.clear()
+    out = delete_live.run(sid, path, ledger, serve, sid, agol=fake, now=NOW, protected=no_protected, out_dir=tmp,
+                          recheck=recheck_with({i: True for i in items}, {u: True for u in users}))
+    assert ENTRA_CALLS == [sorted(users)], ENTRA_CALLS
+    r = results(out)
+    assert r[("r1", "live")][:2] == ("deleted", "unreachable") and "Entra rechecked" in r[("r1", "live")][2], r[("r1", "live")]
+    assert r[("r2", "live")][0] == "skipped" and "current on this run's Entra recheck" in r[("r2", "live")][2], r[("r2", "live")]
+    assert r[("r3", "live")][0] == "skipped" and "affiliate only" in r[("r3", "live")][2], r[("r3", "live")]
+    assert ("r4", "live") not in r or r[("r4", "live")][1] != "unreachable", "a supervisor in Entra now: not unreachable"
+    assert ("delete", "r2") not in fake.log and ("delete", "r3") not in fake.log
+
+    # stored, append-only, one row per owner per run, with the site's classification beside the new one
+    c = delete_ledger.connect(ledger)
+    rows = c.execute("SELECT phase, owner, found, classification, site_classification, hold_reason, supervisor_email "
+                     "FROM DELETE_EntraRecheck WHERE set_id = ? ORDER BY phase, owner", [sid]).fetchall()
+    c.close()
+    assert [x[0] for x in rows] == ["dry-run"] * 4 + ["live"] * 4, rows
+    live = {x[1]: x for x in rows[4:]}
+    assert live["empty_tamu"][2:5] == (True, "current", "not in Entra"), live["empty_tamu"]
+    assert live["recent_tamu"][3] == "no current affiliation" and "affiliate only" in live["recent_tamu"][5], live["recent_tamu"]
+    assert live["gone_tamu"][2:4] == (False, "not in Entra") and live["gone_tamu"][5] is None
+    assert live["prot_tamu"][6] == "boss@tamu.edu"  # made-up addresses: leak-check: allow
+    # a supervisor in Entra now takes the owner off the unreachable path; the site's own facts are left as they were
+    site = delete_live.Facts(serve)
+    f, _ = delete_live.recheck_owners(["prot_tamu", "empty_tamu"], site, ledger, sid, "t", "test", NOW)
+    assert "a supervisor is on record" in delete_live.unreachable("prot_tamu", f, TODAY)[1]
+    assert f.current("empty_tamu") and not site.current("empty_tamu") and not site.rechecked
+    ENTRA.clear()
 
 
 if __name__ == "__main__":

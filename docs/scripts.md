@@ -48,7 +48,7 @@ Python on the workstation is the ArcGIS Pro clone:
 
 | Script | What it does | Runs | When to use it again |
 |---|---|---|---|
-| `tools/delete_ledger.py` | The deletion ledger: `new-set` records a set and its reason, then `dry-run`, `live` and `restore`. | Workstation | For every removal set. `live` only after Dan's go-ahead for that set and that run. |
+| `tools/delete_ledger.py` | The deletion ledger: `new-set` records a set and its reason, then `dry-run`, `live` and `restore`. `dry-run` and `live` look up the set's owners again in Entra first (Dan's Microsoft sign-in) and store the results (kubernetes-config#345). | Workstation | For every removal set. `live` only after Dan's go-ahead for that set and that run. |
 | `tools/delete_live.py` | The live delete step that `delete_ledger.py live` runs. | Library | Never on its own. |
 | `tools/delete_restore.py` | Restores a deleted item from the Lifeboat and checks it. | Library | Through `delete_ledger.py restore --set <id> --item <id> --confirm <id>`. |
 | `tools/item_works.py` | Records whether an item works now: the before picture for a delete, and the comparison after a restore. | Library | Run by the delete and restore steps. |
@@ -60,7 +60,7 @@ Python on the workstation is the ArcGIS Pro clone:
 | Script | What it does | Runs | When to use it again |
 |---|---|---|---|
 | `tools/fetch_member_report.py` | Downloads the newest member report to a CSV, as the read-only account. | Workstation | Step 1 of the weekly Entra lookup (kubernetes-config's `15-entra-lookup.ps1` runs it). |
-| `TAMU_AGOL_EntraID.py` | Looks up every member in Entra: affiliation, department, supervisor, groups. Needs Dan's browser sign-in. | Workstation | Every Monday, before any removal review, and on the day of a live delete (its date must be today). Through `15-entra-lookup.ps1`. |
+| `TAMU_AGOL_EntraID.py` | Looks up every member in Entra: affiliation, department, supervisor, groups. Needs Dan's browser sign-in. | Workstation | Every Monday, before any removal review, and on request. Through `15-entra-lookup.ps1`. A delete day no longer needs it: the delete tools look up the set's owners themselves with its `recheck()` (kubernetes-config#345). |
 | `TAMU_AGOL_MQS.py` | Looks members up in the TAMU directory (MQS): department, classification, major, supervisor. | Workstation | When department reporting needs it. Needs the MQS credentials (`tools/set-mqs-credentials.ps1`). |
 | `tools/set-mqs-credentials.ps1` | Stores the MQS client id and secret in `.env`. | Workstation | Once per machine, or when the MQS secret changes. |
 | `tools/classification_audit.py` | Finds members in Entra who may be wrongly called not current. | Workstation | After the current-groups list changes, or when someone is reported misclassified (#232). |
@@ -117,10 +117,10 @@ look.
 | `03-create-secrets.ps1` | Creates the app's Secrets from the workstation's `.env`. | When a password or key changes. |
 | `04-create-lookup-tables.ps1` | Creates the ConfigMap of reviewed lookup tables (colleges, protected accounts, current groups...). | After any of those private tables change. |
 | `07-seed-database.ps1` | Put the first DuckDB database on the cluster's disk. | One-time. Only to start the cluster over. |
-| `12-first-run.ps1` | Starts a daily run now and follows it. | When a run should not wait for 06:30 (for example, after a new Entra lookup on a delete day). |
+| `12-first-run.ps1` | Starts a daily run now and follows it. | When a run should not wait for 06:30 (for example, after a new Entra lookup that the site should show at once). |
 | `13-send-entra-lookup.ps1` | Hands a workstation Entra lookup to the cluster. | Run by `15-entra-lookup.ps1`. On its own only to resend a lookup. |
 | `14-rebuild-dashboards.ps1` | Rebuilds only the site's data, in minutes. | After a new image changes how the site is built; `-Part Handover` to take in a Lifeboat hand-over now. |
-| `15-entra-lookup.ps1` | The weekly Entra lookup in one go: member report, lookup, hand-over. | Every Monday, before a removal review, and on a delete day. |
+| `15-entra-lookup.ps1` | The weekly Entra lookup in one go: member report, lookup, hand-over. | Every Monday, and before a removal review. A delete day does not need it (kubernetes-config#345). |
 | `16-send-lifeboat-check.ps1` | Hands workstation Lifeboat check results to the cluster. | After a workstation Lifeboat check. |
 | `18-item-dependencies.ps1` | Starts the item dependencies read now. | When the dependencies should not wait for 06:30. |
 | `19-postgres-operator.ps1` | Installs the PostgreSQL operator. | One-time. Only on a new cluster or an operator upgrade. |

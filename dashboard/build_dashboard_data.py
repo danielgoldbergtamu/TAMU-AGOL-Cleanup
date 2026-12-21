@@ -225,13 +225,7 @@ def main():
         e = entra.get(u)
         if not e:
             return "not looked up"
-        if str(e[1]).strip() not in ("1", "True"):
-            # searched only by an address outside the organization, and tied to nobody: unknown, not absent
-            if not db.searched_as_org(e[4]) and u not in tied:
-                return db.NOT_IDENTIFIED
-            return "not in Entra"
-        groups = {x.strip().lower() for x in (e[2] or "").split(",") if x.strip()}
-        return "current" if groups & whitelist else "no current affiliation"
+        return db.classify(e[1], e[2], e[4], whitelist, u in tied)
 
     def department(d):
         """(unit, department) for an Entra/directory department name. "Retired - X" is X: retired faculty and staff
