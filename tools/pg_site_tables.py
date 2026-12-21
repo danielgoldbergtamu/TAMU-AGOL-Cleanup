@@ -23,6 +23,7 @@ Reads and writes only Postgres; nothing from or to ArcGIS Online. Connection: th
     python tools/pg_site_tables.py
 """
 import os
+import re
 import sys
 import time
 
@@ -178,16 +179,53 @@ WHERE prev_captured_on IS NOT NULL AND COALESCE(prev_dir_classification, '') <> 
        OR COALESCE(prev_classification, '') <> COALESCE(classification, ''))"""
 
 
+def _reads(*templates):
+    return frozenset(re.findall(r"\{J\}\.([a-z_0-9]+)", " ".join(templates)))
+
+
+# The job's tables each site table is built from, read off its SQL (kubernetes-config#360, D-0207): after a step, only
+# the site tables whose sources that step copied are built again. entra_group is built from entra_membership, so the two
+# are one unit.
+SOURCES = {
+    "lifeboat_latest": _reads(LATEST),
+    "lifeboat_evidence": _reads(EVIDENCE) | {"lifeboat_restoredyears"},
+    "removed_record": _reads(REMOVED, LIVE),
+    "entra_membership": _reads(MEMBERSHIP, SNAPS_NOW, SNAPS_HIST, GROUP, NAMES),
+    "entra_group": _reads(MEMBERSHIP, SNAPS_NOW, SNAPS_HIST, GROUP, NAMES),
+    "status_changes": _reads(STATUS_CHANGES),
+    "student_changes": _reads(STUDENT_CHANGES),
+}
+
+
+def wanted(changed):
+    """The site tables to build again when the job's tables in changed were copied or dropped (any case); all of them
+    when changed is None."""
+    if changed is None:
+        return set(SOURCES)
+    names = {str(n).lower() for n in changed}
+    return {t for t, src in SOURCES.items() if src & names}
+
+
 def lit(v):
     return "'" + str(v).replace("'", "''") + "'"
 
 
-def build(c, current_groups=(), job="public", site="site", quiet=False):
+def build(c, current_groups=(), job="public", site="site", quiet=False, changed=None):
     """Builds every table it can into <site>_build, then swaps it in for <site>. c: a psycopg connection (autocommit)
     that may write. current_groups: [(name, id)] of the reviewed current-affiliation groups (agol_db.current_groups).
+    changed: the job's tables just copied or dropped; only the site tables built from them are built again, and
+    swapped in one by one, the others kept (kubernetes-config#360). None: all of them, the schema replaced whole.
     Returns {table: rows}. Raises on failure (the caller decides whether that stops it)."""
     t0 = time.time()
     J, B = job, f"{site}_build"
+    todo = wanted(changed)
+    if changed is not None and not c.execute("SELECT 1 FROM information_schema.schemata WHERE schema_name = %s", (site,)).fetchone():
+        todo = wanted(None)   # nothing built yet: all of them
+    whole = todo == wanted(None)
+    if not todo:
+        if not quiet:
+            print("  postgres site tables: none built from what changed", flush=True)
+        return {}
     have = {}
     for t, col in c.execute("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = %s", (J,)).fetchall():
         have.setdefault(t, set()).add(col)
@@ -199,14 +237,15 @@ def build(c, current_groups=(), job="public", site="site", quiet=False):
     if lb:
         sub = "COALESCE(owner_substituted, false)" if "owner_substituted" in lb else "false"
         lbo = "lifeboat_owner" if "lifeboat_owner" in lb else "NULL::text"
-        c.execute(LATEST.format(sub=sub, lbo=lbo, **fmt))
-        built.append("lifeboat_latest")
-        if "evidence" in lb:
+        if "lifeboat_latest" in todo:
+            c.execute(LATEST.format(sub=sub, lbo=lbo, **fmt))
+            built.append("lifeboat_latest")
+        if "evidence" in lb and "lifeboat_evidence" in todo:
             years = (f"AND backup_year IN (SELECT DISTINCT year FROM {J}.lifeboat_restoredyears)"
                      if "lifeboat_restoredyears" in have else "")
             c.execute(EVIDENCE.format(years=years, **fmt))
             built.append("lifeboat_evidence")
-        if "hist_organizationitems" in have and "hist_organizationmembers" in have:
+        if "hist_organizationitems" in have and "hist_organizationmembers" in have and "removed_record" in todo:
             live = LIVE.format(**fmt) if "delete_action" in have and "delete_set" in have else NO_LIVE
             # only the columns used below (#347: with every column, the evidence too, this took 41-84 s a build)
             lbcols = ", ".join(["item_id", "checked_at", "passed", "found", "item_owner"]
@@ -216,16 +255,17 @@ def build(c, current_groups=(), job="public", site="site", quiet=False):
                                          if "owner_substituted" in lb else "false",
                                      lbo="lb.lifeboat_owner" if "lifeboat_owner" in lb else "NULL::text", **fmt))
             built.append("removed_record")
-    if "agol_entraid_status" in have and "dash_account" in have:
+    if "agol_entraid_status" in have and "dash_account" in have and {"entra_membership", "entra_group"} & todo:
         snaps = SNAPS_NOW.format(**fmt) + (SNAPS_HIST.format(**fmt) if "hist_entraid_status" in have else "")
         c.execute(MEMBERSHIP.format(snaps=snaps, **fmt))
         current = ", ".join(f"({lit(gid)}, {lit(name)})" for name, gid in current_groups) or "(NULL::text, NULL::text)"
         c.execute(GROUP.format(names=NAMES.format(**fmt) if "hist_entragroupnames" in have else NO_NAMES, current=current, **fmt))
         built += ["entra_membership", "entra_group"]
     if "snap_memberstatus" in have:
-        c.execute(STATUS_CHANGES.format(**fmt))
-        built.append("status_changes")
-        if "dir_found" in have["snap_memberstatus"]:
+        if "status_changes" in todo:
+            c.execute(STATUS_CHANGES.format(**fmt))
+            built.append("status_changes")
+        if "dir_found" in have["snap_memberstatus"] and "student_changes" in todo:
             c.execute(STUDENT_CHANGES.format(**fmt))
             built.append("student_changes")
     counts = {t: c.execute(f"SELECT COUNT(*) FROM {B}.{t}").fetchone()[0] for t in built}
@@ -237,14 +277,21 @@ def build(c, current_groups=(), job="public", site="site", quiet=False):
     for t in built:
         c.execute(f"ANALYZE {B}.{t}")
     with c.transaction():
-        c.execute(f"DROP SCHEMA IF EXISTS {site} CASCADE")
-        c.execute(f"ALTER SCHEMA {B} RENAME TO {site}")
+        if whole:
+            c.execute(f"DROP SCHEMA IF EXISTS {site} CASCADE")
+            c.execute(f"ALTER SCHEMA {B} RENAME TO {site}")
+        else:   # only these, one by one in the same transaction; the others stay as they are
+            for t in built:
+                c.execute(f"DROP TABLE IF EXISTS {site}.{t}")
+                c.execute(f"ALTER TABLE {B}.{t} SET SCHEMA {site}")
+            c.execute(f"DROP SCHEMA {B} CASCADE")
         c.execute(f"CREATE TABLE IF NOT EXISTS {J}._pg_sync_log (logged_at timestamptz, source text, table_name text, rows bigint, "
                   "seconds double precision, outcome text, code_version text)")
         c.execute(f"INSERT INTO {J}._pg_sync_log VALUES (now(), 'site', %s, %s, %s, 'built', %s)",
                   (", ".join(built), sum(counts.values()), round(time.time() - t0, 2), os.environ.get("AGOL_CODE_VERSION", "")))
     if not quiet:
-        print(f"  postgres site tables: {', '.join(f'{t} {n:,}' for t, n in counts.items())}; {time.time() - t0:.1f} s", flush=True)
+        print(f"  postgres site tables{'' if whole else ' (from what changed)'}: {', '.join(f'{t} {n:,}' for t, n in counts.items())}; "
+              f"{time.time() - t0:.1f} s", flush=True)
     return counts
 
 

@@ -247,6 +247,20 @@ def site_tables(admin):
     assert {"lifeboat_latest", "lifeboat_evidence", "entra_membership"} <= ix, ix   # #347
     st.build(admin, [], job="sj", site="st", quiet=True)   # again: replaced whole
     assert admin.execute("SELECT COUNT(*) FROM st.entra_group WHERE current_group").fetchone()[0] == 0
+    # kubernetes-config#360: only the site tables built from what changed, the others kept as they are
+    admin.execute("INSERT INTO sj.snap_memberstatus SELECT username, '2026-12-03', '20261203-0630', 'current', unit, 0, feature_gb, "
+                  "items, dir_found, dir_classification, dir_affiliation, dir_major, dir_college, dir_department, dir_degree_awarded, "
+                  "entra_status, entra_department FROM sj.snap_memberstatus WHERE run_id = '20261202-0630'")
+    admin.execute("DELETE FROM sj.dash_account")   # would empty entra_group if it were built again
+    before = admin.execute("SELECT COUNT(*) FROM st.entra_group").fetchone()[0]
+    assert st.build(admin, [], job="sj", site="st", quiet=True, changed=["SOMETHING_ELSE"]) == {}
+    counts = st.build(admin, [], job="sj", site="st", quiet=True, changed=["SNAP_MemberStatus"])
+    assert set(counts) == {"status_changes", "student_changes"}, counts
+    assert admin.execute("SELECT COUNT(*) FROM st.status_changes").fetchone()[0] == 2   # built again: the new change
+    assert admin.execute("SELECT COUNT(*) FROM st.entra_group").fetchone()[0] == before   # kept
+    assert admin.execute("SELECT COUNT(*) FROM st.lifeboat_latest").fetchone()[0] == 3   # kept, with its index
+    assert "lifeboat_latest" in {t for (t,) in admin.execute("SELECT tablename FROM pg_indexes WHERE schemaname = 'st'").fetchall()}
+    assert not admin.execute("SELECT 1 FROM information_schema.schemata WHERE schema_name = 'st_build'").fetchone()
 
 
 def main():

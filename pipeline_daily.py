@@ -29,8 +29,10 @@ Steps, each its own process (DuckDB has one writer at a time; each step opens th
                        data/lifeboat-inbox; tools/lifeboat_export.py on the workstation), for the review page
 
 After every step, and at the end of the run, the tables that changed are copied to PostgreSQL, which the site reads
-(agol_pg_sync, tools/pg_site_tables.py). Until phase 6 of kubernetes-config#289 (D-0184) the site read a DuckDB copy
-published as a step 8 (agol-serve.duckdb); that copy is no longer made.
+(agol_pg_sync, tools/pg_site_tables.py). After a step only the site tables built from what it copied are built again;
+at the end of a run that changed anything, all of them once (kubernetes-config#360, D-0207). Until phase 6 of
+kubernetes-config#289 (D-0184) the site read a DuckDB copy published as a step 8 (agol-serve.duckdb); that copy is no
+longer made.
 
 Nothing here changes or removes anything in ArcGIS Online, and it never saves a delete status: removals stay a
 separate, manual step after the maintainer's written approval (CLAUDE.md, "Deleting").
@@ -66,9 +68,15 @@ import agol_pg_sync  # noqa: E402
 from TAMU_AGOL_Runs import Run  # noqa: E402
 
 
-def to_postgres(after):
+_SITE = {"changed": False}   # whether any copy of this process changed a table (the full site build at the end)
+
+
+def to_postgres(after, full=False):
     """The tables that changed, copied into Postgres (kubernetes-config#289 phase 3, D-0180): after each step and once
-    more at the end. Never stops the run: DuckDB stays the record until phase 6. Nothing where Postgres is not set."""
+    more at the end. Never stops the run: DuckDB stays the record until phase 6. Nothing where Postgres is not set.
+    After a step, only the site tables built from what it copied are built again (kubernetes-config#360, D-0207: all
+    of them after every step took about 11 minutes a run); full=True (the end of a run) builds all of them once if
+    anything changed during the run."""
     if not agol_pg.configured():
         return
     try:
@@ -80,24 +88,26 @@ def to_postgres(after):
         r = agol_pg_sync.sync(con, quiet=True)
         print(f"  postgres, after {after}: {len(r['copied'])} table(s) copied, {r['same']} unchanged, {r['seconds']} s"
               + (f"; FAILED: {'; '.join(r['failed'])}" if r["failed"] else ""), flush=True)
-        if r["copied"] or r["dropped"]:   # the site's own tables, worked out again from what changed (phase 4)
+        changed = r["copied"] + r["dropped"]
+        _SITE["changed"] = _SITE["changed"] or bool(changed)
+        if changed or (full and _SITE["changed"]):   # the site's own tables, worked out again (phase 4)
             current = db.current_groups(con)
             con.close()
             con = None
-            site_tables(current)
+            site_tables(current, None if full else changed)
     finally:
         if con is not None:
             con.close()
 
 
-def site_tables(current_groups):
-    """The tables the site works out from the job's (tools/pg_site_tables.py, #289 phase 4), built again in Postgres.
-    Never stops the run."""
+def site_tables(current_groups, changed=None):
+    """The tables the site works out from the job's (tools/pg_site_tables.py, #289 phase 4), built again in Postgres:
+    only those built from changed (the job's tables just copied), or all of them when None. Never stops the run."""
     try:
         sys.path.insert(0, os.path.join(SCRIPT_DIR, "tools"))
         import pg_site_tables
         with agol_pg.connect("agol site tables") as c:
-            pg_site_tables.build(c, current_groups)
+            pg_site_tables.build(c, current_groups, changed=changed)
     except Exception as e:
         print(f"  postgres site tables: not built ({str(e)[:300]})", flush=True)
 
@@ -334,7 +344,7 @@ def main():
 def publish_final():
     """Once more after a run is marked succeeded or failed, so the site's RUNS shows how it ended (the copies after
     each step see the run still "running"). After a failure the site keeps the last good data and shows the failed run."""
-    to_postgres("the end of the run")   # the run's own status, and anything written between steps
+    to_postgres("the end of the run", full=True)   # the run's status, anything written between steps, and every site table once
     compare_sweep()
 
 
