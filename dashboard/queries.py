@@ -41,6 +41,11 @@ SELECTION_DATES = {"created": "created", "modified": "modified", "viewed": "last
 SELECTION_LIMIT = 50000
 
 BACKUP_TESTS = ["found", "type", "owner", "sharing", "groups", "structure", "counts", "files", "dependencies", "usable", "unchanged"]
+# the columns of each item's newest Lifeboat check that the backup page and the sweep's item lists use (#347: never all)
+BACKUP_COLS = ["title", "item_type", "backup_year", "created", "modified", "item_owner", "access", "group_ids", "passed",
+               "failed_tests", "warnings", "detail"] + BACKUP_TESTS
+SWEEP_ITEM_COLS = ["title", "item_type", "item_owner", "created", "backup_year", "passed", "found", "failed_tests", "run_id",
+                   "agol_url", "lifeboat_url"]
 
 STUDENT_FIELDS = ["username", "dir_classification", "dir_classification_name", "dir_affiliation", "dir_major", "dir_major_name",
                   "dir_college", "major_department", "dir_department", "dir_degree_awarded", "entra_status", "entra_department", "classification",
@@ -419,26 +424,36 @@ def selection(c, named, date="created", year_from=None, year_to=None, tiers=(), 
     return out
 
 
-def both(c, table, key, newest):
+def both(c, table, key, newest, cols=None):
     """A table of the Lifeboat check as the sweep pages read it (Dan, 8 December 2026, D-0183: "1A"): the sweep's own
     rows (schema sweep, copied every 5 minutes) with the job database's (public: what the hand-over took in, and the
     workstation's checks), one row per key, the newest. Over the columns both have; only public's while the sweep's
-    are not in Postgres. The delete checks never read this: they read public, through the hand-over."""
-    cols = [x for (x,) in fetch(c, "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' "
-                                   "AND table_name = %s ORDER BY ordinal_position", [table])]
+    are not in Postgres. The delete checks never read this: they read public, through the hand-over.
+
+    cols: only these columns (and the key's and newest's), never every one. Kubernetes-config#347, 21 December 2026:
+    with every column, the evidence JSON included, the backup page sorted 2 x 323 MB of rows on each request, took over
+    80 s and once took the site past its memory limit. A column a table does not have yet is given as NULL."""
+    cols_pub = [x for (x,) in fetch(c, "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' "
+                                       "AND table_name = %s ORDER BY ordinal_position", [table])]
     mine = {x for (x,) in fetch(c, "SELECT column_name FROM information_schema.columns WHERE table_schema = 'sweep' "
                                    "AND table_name = %s", [table])}
+    if cols is None:
+        want = cols_pub
+    else:
+        base = re.sub(r"^lower\((\w+)\)$", r"\1", key)
+        want = list(dict.fromkeys([base, newest.strip('"')] + list(cols)))
+    avail = set(cols_pub) & mine if mine else set(cols_pub)
+    sel = ", ".join(q(x) if x in avail else f"NULL AS {q(x)}" for x in want)
     if not mine:
-        return f"(SELECT DISTINCT ON ({key}) * FROM public.{table} ORDER BY {key}, {newest} DESC)"
-    sel = ", ".join(q(x) for x in cols if x in mine)
+        return f"(SELECT DISTINCT ON ({key}) {sel} FROM public.{table} ORDER BY {key}, {newest} DESC)"
     return (f"(SELECT DISTINCT ON ({key}) * FROM (SELECT {sel} FROM sweep.{table} UNION ALL SELECT {sel} FROM public.{table}) u "
             f"ORDER BY {key}, {newest} DESC)")
 
 
-def latest_check(c):
+def latest_check(c, cols):
     """Each item's newest Lifeboat check (DuckDB: QUALIFY ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY checked_at
-    DESC) = 1), from the sweep's rows and the job database's (both())."""
-    return both(c, "lifeboat_check", "item_id", "checked_at")
+    DESC) = 1), from the sweep's rows and the job database's (both()), with only the columns given."""
+    return both(c, "lifeboat_check", "item_id", "checked_at", cols)
 
 
 def all_runs(c):
@@ -447,14 +462,17 @@ def all_runs(c):
 
 
 def backup(c, named):
-    """As the DuckDB queries.backup."""
+    """As the DuckDB queries.backup. Kubernetes-config#347 (21 December 2026): only the restored years' newest checks
+    are read whole, and only the columns the page shows; the coverage by year and what each item uses are worked out
+    in SQL over every item. It used to read every column of every item's newest check (the evidence too), over 80 s."""
     if not named or not has(c, "LIFEBOAT_Check"):
         return None
-    checks = rows(c, f"SELECT * FROM {latest_check(c)} l ORDER BY backup_year, title, item_id")
     years = {}
     if has(c, "LIFEBOAT_RestoredYears"):
         years = {y: [o, w] for y, o, w in fetch(c, "SELECT year, restored_on, said_by FROM lifeboat_restoredyears "
                                                    "WHERE exported_at = (SELECT MAX(exported_at) FROM lifeboat_restoredyears)")}
+    checks = rows(c, f"SELECT * FROM {latest_check(c, BACKUP_COLS)} l WHERE backup_year = ANY(%s) ORDER BY backup_year, title, item_id",
+                  [list(years)]) if years else []
     groups = {}
     if has(c, "AGOL_Group"):
         for g in rows(c, "SELECT DISTINCT ON (group_id) * FROM agol_group ORDER BY group_id, read_at DESC"):
@@ -465,14 +483,21 @@ def backup(c, named):
             acct[norm(k)] = {"classification": cls, "projected": proj, "protected": prot or "", "supervisor": supv or ""}
     status = lambda u: acct.get(norm(u), {}).get("classification") or "not a member"
     sizes = {}
-    if has(c, "DASH_Item"):
+    if has(c, "DASH_Item") and checks:
         ids = [x["item_id"] for x in checks]
         for iid, fg, fi, vw in fetch(c, "SELECT item_id, feature_gb, file_gb, last_viewed FROM dash_item WHERE item_id = ANY(%s)", [ids]):
             sizes[iid] = [r(fg), r(fi), "" if vw is None else str(vw)]
     titles = {x["item_id"]: x["title"] for x in checks}
     items_t = newest(c, "OrganizationItems_")
-    deps = {x["item_id"]: (json.loads(x["detail"] or "{}").get("depends_on") or []) for x in checks}
-    wanted = sorted({d for ds in deps.values() for d in ds} - set(titles))
+    # what every checked item uses (detail.depends_on), any year: only the rows that name one
+    deps = {iid: (json.loads(d) if d else []) for iid, d in fetch(c, f"""SELECT item_id, CAST(detail::json -> 'depends_on' AS text)
+        FROM {latest_check(c, ["detail"])} l WHERE detail LIKE '%%depends_on%%'""")}
+    deps = {k: v for k, v in deps.items() if v}
+    for x in checks:
+        deps.setdefault(x["item_id"], [])
+    shown = set(titles)
+    wanted = sorted({d for i, ds in deps.items() for d in ds if i in shown} | {i for i, ds in deps.items() if set(ds) & shown})
+    wanted = [w for w in wanted if w not in titles]
     if items_t and wanted:
         titles.update(dict(fetch(c, f'SELECT "item id", "title" FROM {q(items_t)} WHERE "item id" = ANY(%s)', [wanted])))
     used_by = {}
@@ -485,17 +510,13 @@ def backup(c, named):
         for y, n_ in fetch(c, f"SELECT {created_year}, COUNT(*) FROM {q(items_t)} GROUP BY 1"):
             if y is not None:
                 coverage[int(y)] = {"year": int(y), "items": n_, "checked": 0, "passed": 0, "failed": 0, "not_in_lifeboat": 0, "last": ""}
-    for x in checks:
-        y = int(x["backup_year"])
+    for y, n_, ok, gone, bad, last in fetch(c, f"""SELECT backup_year, COUNT(*), COUNT(*) FILTER (WHERE passed),
+            COUNT(*) FILTER (WHERE NOT COALESCE(passed, false) AND found = false),
+            COUNT(*) FILTER (WHERE NOT COALESCE(passed, false) AND found IS DISTINCT FROM false), MAX(checked_at)
+            FROM {latest_check(c, ["backup_year", "passed", "found"])} l WHERE backup_year IS NOT NULL GROUP BY 1"""):
+        y = int(y)
         v = coverage.setdefault(y, {"year": y, "items": 0, "checked": 0, "passed": 0, "failed": 0, "not_in_lifeboat": 0, "last": ""})
-        v["checked"] += 1
-        if x["passed"]:
-            v["passed"] += 1
-        elif x.get("found") is False:
-            v["not_in_lifeboat"] += 1
-        else:
-            v["failed"] += 1
-        v["last"] = max(v["last"], str(x["checked_at"] or ""))
+        v.update(checked=n_, passed=ok, not_in_lifeboat=gone, failed=bad, last=str(last or ""))
     for v in coverage.values():
         v["restored"] = v["year"] in years
     out, people_ = [], set()
@@ -543,7 +564,7 @@ def backup(c, named):
     return {"edition": "full", "items": out, "coverage": sorted(coverage.values(), key=lambda v: v["year"]),
             "restored_years": {str(k): v for k, v in years.items()},
             "last_run": {k: str(v) for k, v in runs_[0].items()} if runs_ else None,
-            **lookups(c, list(people_) + [x["item_id"] for x in checks] + [d for ds in deps.values() for d in ds])}
+            **lookups(c, list(people_) + [x["item_id"] for x in out] + [d for x in out for d, _ in x["depends_on"] + x["used_by"]])}
 
 
 # each capture day's members: the last run of each day (DuckDB: a temp view with QUALIFY)
@@ -846,7 +867,7 @@ def sweep(c, named):
         return None
     if not has(c, "LIFEBOAT_Check"):
         return {"edition": "full", "years": [], "months": [], "failures": [], "runs": [], "queue": None, "accounts": None}
-    L = latest_check(c) + " l"
+    L = latest_check(c, ["backup_year", "passed", "found", "item_owner", "created", "failed_tests"]) + " l"
     restored = {y for (y,) in fetch(c, "SELECT DISTINCT year FROM lifeboat_restoredyears")} if has(c, "LIFEBOAT_RestoredYears") else set()
     years = rows(c, f"""SELECT backup_year AS year, COUNT(*) AS checked, COUNT(*) FILTER (WHERE passed) AS passed,
         COUNT(*) FILTER (WHERE found = false) AS missing, COUNT(*) FILTER (WHERE found AND NOT passed) AS failed,
@@ -890,7 +911,8 @@ def sweep(c, named):
                 COALESCE(SUM(items), 0) AS items, COALESCE(SUM(items_confirmed), 0) AS items_confirmed,
                 COALESCE(SUM(groups_owned), 0) AS groups, COALESCE(SUM(groups_in_lifeboat), 0) AS groups_in_lifeboat,
                 MAX(verified_at) AS newest
-            FROM {both(c, "lifeboat_accountcheck", "account", "verified_at")} a""")[0]
+            FROM {both(c, "lifeboat_accountcheck", "account", "verified_at", ["complete", "lifeboat_account_exists", "items",
+                                                                              "items_confirmed", "groups_owned", "groups_in_lifeboat"])} a""")[0]
         accounts["newest"] = str(accounts["newest"] or "")[:16]
     totals = rows(c, f"""SELECT COUNT(*) AS checked, COUNT(*) FILTER (WHERE passed) AS passed, COUNT(*) FILTER (WHERE found = false) AS missing,
         COUNT(*) FILTER (WHERE found AND NOT passed) AS failed, COUNT(DISTINCT lower(item_owner)) AS owners, MAX(checked_at) AS newest FROM {L}""")[0]
@@ -962,7 +984,7 @@ def sweep_items(c, named, key):
         return None
     items = rows(c, f"""SELECT item_id, title, item_type, item_owner AS owner, CAST(created AS date) AS created, backup_year,
         CASE WHEN passed THEN 'passed' WHEN found = false THEN 'missing' ELSE 'failed' END AS state, failed_tests,
-        CAST(checked_at AS text) AS checked_at, run_id, agol_url, lifeboat_url FROM {latest_check(c)} l WHERE {cond}
+        CAST(checked_at AS text) AS checked_at, run_id, agol_url, lifeboat_url FROM {latest_check(c, SWEEP_ITEM_COLS)} l WHERE {cond}
         ORDER BY lower(item_owner), created, item_id""", params)
     login = {}
     if has(c, "DASH_Account"):
@@ -1254,7 +1276,7 @@ def _plan_item_sql(c, where):
     """Each item of an account that is not current, with what decides whether it can go in a set: its backup, whether
     an item of a current owner uses it (the org-wide item dependencies), and the groups it is shared with."""
     return f"""
-        WITH lb AS {latest_check(c)},
+        WITH lb AS {latest_check(c, ["passed", "found", "group_ids"])},
         cur AS (SELECT key FROM dash_account WHERE classification = 'current'),
         used AS (SELECT DISTINCT d.depends_on AS item_id FROM agol_itemdeps d
                  JOIN dash_item u ON u.item_id = d.item_id JOIN cur ON cur.key = u.key)
@@ -1312,7 +1334,7 @@ def plan(c, named):
     checks = {}
     if has(c, "LIFEBOAT_AccountCheck"):
         for a, ok, at in fetch(c, f"SELECT lower(account), complete, CAST(verified_at AS text) FROM "
-                                  f"{both(c, 'lifeboat_accountcheck', 'lower(account)', 'verified_at')} x"):
+                                  f"{both(c, 'lifeboat_accountcheck', 'lower(account)', 'verified_at', ['complete'])} x"):
             checks[a] = (ok, at)
     from entra_hold import held_accounts   # one rule, the same SQL on DuckDB and Postgres
     held = held_accounts(c)

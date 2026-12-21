@@ -51,7 +51,7 @@ CREATE TABLE {S}.removed_record AS
 WITH days AS (SELECT DISTINCT d FROM (SELECT last_seen AS d FROM {J}.hist_organizationitems
                                       UNION SELECT last_seen FROM {J}.hist_organizationmembers) x),
 newest AS (SELECT MAX(d) AS d FROM days),
-lb AS (SELECT DISTINCT ON (item_id) * FROM {J}.lifeboat_check ORDER BY item_id, checked_at DESC),
+lb AS (SELECT DISTINCT ON (item_id) {lbcols} FROM {J}.lifeboat_check ORDER BY item_id, checked_at DESC),
 lb_owner AS (SELECT lower(item_owner) AS owner, COUNT(*) FILTER (WHERE found) AS found FROM lb GROUP BY 1),
 live AS ({live}),
 items AS (
@@ -205,7 +205,10 @@ def build(c, current_groups=(), job="public", site="site", quiet=False):
             built.append("lifeboat_evidence")
         if "hist_organizationitems" in have and "hist_organizationmembers" in have:
             live = LIVE.format(**fmt) if "delete_action" in have and "delete_set" in have else NO_LIVE
-            c.execute(REMOVED.format(live=live, hold=LIFEBOAT_HOLD_DAYS,
+            # only the columns used below (#347: with every column, the evidence too, this took 41-84 s a build)
+            lbcols = ", ".join(["item_id", "checked_at", "passed", "found", "item_owner"]
+                               + [x for x in ("owner_substituted", "lifeboat_owner") if x in lb])
+            c.execute(REMOVED.format(live=live, hold=LIFEBOAT_HOLD_DAYS, lbcols=lbcols,
                                      sub="CASE WHEN g.kind = 'item' THEN COALESCE(lb.owner_substituted, false) ELSE false END"
                                          if "owner_substituted" in lb else "false",
                                      lbo="lb.lifeboat_owner" if "lifeboat_owner" in lb else "NULL::text", **fmt))
