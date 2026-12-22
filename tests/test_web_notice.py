@@ -54,6 +54,7 @@ def test_mark_as_sent_postgres():
         print("  (mark as sent: skipped, no PGHOST)")
         return
     import psycopg
+    web.queries.lookups = lambda c, ids: {}   # the page's names and places: other tables, other tests
     with psycopg.connect("", autocommit=True) as admin:
         test_notice.build_pg(admin)
         site_write_tables(admin)

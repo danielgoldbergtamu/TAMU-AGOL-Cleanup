@@ -171,6 +171,7 @@ def test_who_is_due_postgres():
         print("  (who is due: skipped, no PGHOST)")
         return
     import psycopg
+    queries.lookups = lambda c, ids: {}   # the names and places for the page: other tables, other tests
     with psycopg.connect("", autocommit=True) as admin:
         build_pg(admin)
         try:
