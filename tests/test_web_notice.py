@@ -109,6 +109,6 @@ def test_mark_as_sent_postgres():
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
-        if name.startswith("test_"):
+        if name.startswith("test_") and callable(fn):
             fn()
     print("web notice: all tests passed")
