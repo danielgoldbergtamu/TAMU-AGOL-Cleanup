@@ -43,7 +43,7 @@ SCHEMA = "ledger"
 READERS = ("agol_jobs",)          # read schema ledger too: the daily run compares it (agol_site reads every table)
 PUSH_SECONDS = 60
 LEDGER_DB = os.path.join(ROOT, "data", "lifeboat-check.duckdb")
-_state = {"proc": None, "env": None, "last": 0.0, "error": None}
+_state = {"proc": None, "env": None, "last": 0.0, "error": None, "old": []}
 
 
 def kubectl(*args, timeout=60):
@@ -51,19 +51,23 @@ def kubectl(*args, timeout=60):
 
 
 def close():
-    p = _state["proc"]
-    if p and p.poll() is None:
-        p.terminate()
-    _state.update(proc=None, env=None)
+    for p in [_state["proc"], *_state["old"]]:
+        if p and p.poll() is None:
+            p.terminate()
+    _state.update(proc=None, env=None, old=[])
 
 
-def tunnel():
+def tunnel(fresh=False):
     """Opens the port-forward once per process and sets the PG* variables for it (this process only). Raises when the
-    cluster cannot be reached."""
+    cluster cannot be reached. fresh: open a new port-forward for the next connection, leaving the old one open for any
+    connection still using it. On the workstation a port-forward stops passing NEW connections once its first one has
+    closed, while kubectl keeps running (21 December 2026: the ledger copy's second attach, for the readers' GRANT,
+    failed after every dry run, live run and restore that day), so every attach goes through a fresh one."""
     p = _state["proc"]
-    if _state["env"] and p and p.poll() is None:
+    if _state["env"] and p and p.poll() is None and not fresh:
         return _state["env"]
-    close()
+    if p and p.poll() is None:
+        _state["old"].append(p)
     sec = kubectl("get", "secret", SECRET, "-o", "jsonpath={.data.username} {.data.password}")
     if sec.returncode != 0 or len(sec.stdout.split()) != 2:
         raise RuntimeError(f"could not read Secret {SECRET}: {(sec.stderr or sec.stdout).strip()[:200]}")
@@ -79,15 +83,16 @@ def tunnel():
     env = {"PGHOST": "127.0.0.1", "PGPORT": m.group(1), "PGDATABASE": DATABASE, "PGUSER": user, "PGPASSWORD": password,
            "PGSSLMODE": "prefer"}
     os.environ.update(env)
+    if not _state["proc"] and not _state["old"]:
+        atexit.register(close)
     _state.update(proc=proc, env=env)
-    atexit.register(close)
     return env
 
 
 def connect_read(name="agol delete facts"):
     """A read-only Postgres session on the site's and the job's tables (search path site, public)."""
     import psycopg
-    tunnel()
+    tunnel(fresh=True)
     return psycopg.connect("", autocommit=True, connect_timeout=10, application_name=name,
                            options="-c search_path=site,public -c default_transaction_read_only=on")
 
@@ -116,7 +121,7 @@ def push(con, now=True, quiet=True):
         names = ledger_tables(con)
         if not names:   # nothing recorded yet (and an empty only= would mean every table)
             return None
-        tunnel()
+        tunnel(fresh=True)
         import agol_pg_sync
         r = agol_pg_sync.sync(con, source="ledger", schema=SCHEMA, only=names, quiet=True)
         if r["copied"]:
@@ -135,6 +140,7 @@ def push(con, now=True, quiet=True):
 def readable(con):
     """Lets READERS read schema ledger (its tables are new after every copy, so granted again each time)."""
     import agol_pg_sync
+    tunnel(fresh=True)
     agol_pg_sync.attach(con)
     try:
         for who in READERS:
