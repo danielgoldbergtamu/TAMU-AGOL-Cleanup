@@ -33,8 +33,9 @@ def post(client, body, token="", origin=SITE, json_body=True):
 def site_write_tables(c):
     sql = open(os.path.join(ROOT, "deploy", "postgres", "site_write.sql"), encoding="utf-8").read()
     c.execute("DROP SCHEMA IF EXISTS site_write CASCADE")
-    for stmt in sql.split(";\n"):
-        body = "\n".join(x for x in stmt.splitlines() if not x.strip().startswith("--")).strip()
+    sql = "\n".join(x.split("--")[0] for x in sql.splitlines())   # comments out
+    for stmt in sql.split(";"):
+        body = stmt.strip()
         if body.startswith(("CREATE SCHEMA", "CREATE TABLE")):   # the role and its grants are the cluster's
             c.execute(body)
 
