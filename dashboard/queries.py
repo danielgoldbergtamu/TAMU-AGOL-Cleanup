@@ -1398,6 +1398,280 @@ def plan_items(c, named, key):
     return {"edition": "full", "key": key, "items": out}
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# The 30-day notice (D-0210, D-0211, 21 December 2026). Dan: "I need a way that I can export a list of all of the
+# students who graduated last week + their supervisors - where they used to be in the student group and now are not -
+# so I can import them into our CRM so I can send them a message that they have 30 days to handle their data before it
+# is deleted." The site's Notices page and tools/notice.py (the workstation) both use what is here, so the list, the
+# file and the batch id are the same wherever they are made.
+#
+# Who is due (D-0210): an account that, in the Entra membership history (site.entra_membership), left a student group
+# ("Affiliation - student" or "Affiliation - student:enrolled:*"; not student:notenrolled) on or after the newest
+# lookup's day less NOTICE_WINDOW_DAYS, and is no longer in it; that now holds an "Affiliation - affiliate:alumni@..." or
+# "Affiliation - affiliate:formerstudent@..." group; that holds no current group now (entra_group.current_group, or any
+# student:enrolled:*); that owns at least one item or group; that is not protected; and that is in no earlier batch.
+#
+# One row per recipient (2A): the student, and their supervisor when one is on record (the most recent non-empty one
+# in HIST_Supervisors; CLAUDE.md "Supervisors are captured while they still can be") and still at the university: named
+# as a manager in the newest Entra lookup, or the holder of a current account. A supervisor who cannot be confirmed is
+# shown on the page and left out of the file. A student with no supervisor gets no other contact.
+#
+# Where batches are recorded (one record per fact):
+#   ledger.delete_notice, ledger.delete_noticesent  the workstation's ledger (data/lifeboat-check.duckdb, DELETE_Notice
+#       and DELETE_NoticeSent), copied here by tools/ledger_pg.py. The record of every batch and every send date.
+#   site_write.notice_export, site_write.notice_sent  what the site's "Mark as sent" button wrote (2B), only when the
+#       site's write path is set up (web/app.py). An inbox: tools/notice.py copies each row into the ledger, once, and the
+#       site shows a site row only while the ledger has none for that batch. Nothing here is ever changed or deleted.
+# The 30 days start on the send date (3A), never on the export.
+NOTICE_WINDOW_DAYS = 7
+NOTICE_DAYS = 30
+NOTICE_COLUMNS = ["notice_batch_id", "role", "first_name", "last_name", "email", "student_name", "student_email", "agol_account",
+                  "entra_status", "items", "groups_owned", "feature_gb", "file_gb", "supervisor_department"]
+NOTICE_RULE = ("left Affiliation - student or student:enrolled:* in the {days} days before the Entra lookup of {day}; now in an "
+               "Affiliation - affiliate:alumni or formerstudent group; no current group; owns items or groups; not protected; "
+               "in no earlier notice batch")
+NORM_SQL = r"regexp_replace(lower(trim({x})), '(@[^@\s]+?)_[a-z0-9]+$', '\1')"   # norm() in SQL
+
+
+def _schema_table(c, name):
+    """True when schema.table exists and this session may read it."""
+    try:
+        if not one(c, "SELECT to_regclass(%s) IS NOT NULL", [name])[0]:
+            return False
+        one(c, f"SELECT 1 FROM {name} LIMIT 1")
+        return True
+    except Exception:
+        return False
+
+
+def notice_noticed(c):
+    """The accounts already in a notice batch: in the ledger, or in the site's inbox."""
+    keys = set()
+    for t in ("ledger.delete_notice", "site_write.notice_export"):
+        if _schema_table(c, t):
+            keys |= {k for (k,) in fetch(c, f"SELECT DISTINCT lower(account_key) FROM {t} WHERE role = 'student'")}
+    return keys
+
+
+def _person_names(c, emails):
+    """{email: (first, last)}: the newest name in HIST_PersonNames, else the site's name split at its last space."""
+    emails = sorted({e for e in emails if e})
+    out = {}
+    if emails and has(c, "HIST_PersonNames"):
+        for e, first, last, disp in fetch(c, """SELECT DISTINCT ON (lower(email)) lower(email), firstname, lastname, displayname
+                                                 FROM hist_personnames WHERE lower(email) = ANY(%s)
+                                                 ORDER BY lower(email), lastseen DESC NULLS LAST""", [emails]):
+            if (first or "").strip() or (last or "").strip():
+                out[e] = ((first or "").strip(), (last or "").strip())
+            elif (disp or "").strip():
+                f_, _, l_ = disp.strip().rpartition(" ")
+                out[e] = (f_, l_) if f_ else (l_, "")
+    rest = [e for e in emails if e not in out]
+    if rest and has(c, "DASH_Names"):
+        for k, name in fetch(c, "SELECT key, name FROM dash_names WHERE key = ANY(%s)", [rest]):
+            if (name or "").strip():
+                f_, _, l_ = name.strip().rpartition(" ")
+                out[k] = (f_, l_) if f_ else (l_, "")
+    return out
+
+
+def notice_due(c, window_days=NOTICE_WINDOW_DAYS):
+    """Who is due a 30-day notice now (D-0210), with their supervisors, and the file's rows and batch id. None when the
+    tables it needs are not there."""
+    for t in ("DASH_Account", "ENTRA_Membership", "ENTRA_Group", "AGOL_EntraID_Status"):
+        if not has(c, t):
+            return None
+    day = one(c, "SELECT MAX(CAST(updated_date AS date)) FROM agol_entraid_status")[0]
+    if day is None:
+        return None
+    norm_key = NORM_SQL.format(x="a.key")
+    cands = rows(c, f"""
+        WITH mg AS (SELECT m.key, m.last_seen, m.held_now, lower(g.name) AS name, g.current_group
+                    FROM entra_membership m JOIN entra_group g ON g.group_id = m.group_id),
+        left_ AS (SELECT key, MAX(last_seen) AS last_student FROM mg
+                  WHERE NOT held_now AND (name = 'affiliation - student' OR name LIKE 'affiliation - student:enrolled:%%')
+                    AND last_seen >= CAST(%s AS date) - CAST(%s AS integer) GROUP BY key),
+        now_ AS (SELECT key, bool_or(name LIKE 'affiliation - affiliate:alumni@%%') AS alumni,
+                        bool_or(name LIKE 'affiliation - affiliate:formerstudent@%%') AS former,
+                        bool_or(COALESCE(current_group, false) OR name LIKE 'affiliation - student:enrolled:%%') AS cur
+                 FROM mg WHERE held_now GROUP BY key)
+        SELECT a.key, a."user" AS agol_account, {norm_key} AS person_key, lower(trim(COALESCE(a.email, ''))) AS email,
+               COALESCE(a.items, 0) AS items, COALESCE(a.groups_owned, 0) AS groups_owned,
+               COALESCE(a.feature_gb, 0) AS feature_gb, COALESCE(a.file_gb, 0) AS file_gb, COALESCE(a.protected, '') AS protected,
+               CASE WHEN n.alumni THEN 'alumni' ELSE 'former student' END AS entra_status, l.last_student
+        FROM left_ l JOIN now_ n ON n.key = l.key JOIN dash_account a ON a.key = l.key
+        WHERE (n.alumni OR n.former) AND NOT n.cur
+        ORDER BY a.key""", [day, int(window_days)])
+    noticed = notice_noticed(c)
+    excluded = {"owns_nothing": 0, "protected": 0, "already_noticed": 0}
+    due = []
+    for x in cands:
+        if not (x["items"] > 0 or x["groups_owned"] > 0):
+            excluded["owns_nothing"] += 1
+        elif x["protected"].strip() not in ("", "None", "false", "False"):
+            excluded["protected"] += 1
+        elif x["key"].lower() in noticed:
+            excluded["already_noticed"] += 1
+        else:
+            due.append(x)
+    # the student's address: the account's, else its key when that is an address (a NetID account)
+    for x in due:
+        x["student_email"] = x["email"] if "@" in x["email"] else (x["person_key"] if "@" in x["person_key"] else "")
+    # the most recent non-empty supervisor, by the account's key, else by its address
+    sups = {}
+    addrs = sorted({a for x in due for a in (x["person_key"], x["email"]) if a})
+    if addrs and has(c, "HIST_Supervisors"):
+        for ue, me, dept in fetch(c, """SELECT DISTINCT ON (lower(useremail)) lower(useremail), lower(trim(manageremail)), managerdepartment
+                                        FROM hist_supervisors WHERE lower(useremail) = ANY(%s) AND COALESCE(trim(manageremail), '') <> ''
+                                        ORDER BY lower(useremail), lastseen DESC NULLS LAST, lower(trim(manageremail))""", [addrs]):
+            sups[ue] = (me, dept or "")
+    for x in due:
+        x["supervisor"], x["supervisor_department"] = sups.get(x["person_key"]) or sups.get(x["email"]) or ("", "")
+    # is the supervisor still at the university? (CLAUDE.md: check before notifying them)
+    sup_emails = sorted({x["supervisor"] for x in due if x["supervisor"]})
+    here = {}
+    if sup_emails:
+        for (e,) in fetch(c, "SELECT DISTINCT lower(trim(manageremail)) FROM agol_entraid_status WHERE lower(trim(manageremail)) = ANY(%s)",
+                          [sup_emails]):
+            here.setdefault(e, "named as a manager in the newest Entra lookup")
+        for k, e in fetch(c, f"""SELECT {norm_key}, lower(trim(COALESCE(a.email, ''))) FROM dash_account a
+                                 WHERE a.classification = 'current' AND ({norm_key} = ANY(%s) OR lower(trim(a.email)) = ANY(%s))""",
+                          [sup_emails, sup_emails]):
+            for v in (k, e):
+                if v in sup_emails:
+                    here.setdefault(v, "holds a current account")
+    for x in due:
+        x["supervisor_check"] = "" if not x["supervisor"] else (here.get(x["supervisor"]) or "not confirmed at the university")
+        x["supervisor_confirmed"] = bool(x["supervisor"]) and x["supervisor"] in here
+    names = _person_names(c, [x["person_key"] for x in due] + [x["student_email"] for x in due] + sup_emails)
+    out = []
+    for x in due:
+        first, last = names.get(x["person_key"]) or names.get(x["student_email"]) or ("", "")
+        x["first_name"], x["last_name"] = first, last
+        x["student_name"] = " ".join(p for p in (first, last) if p)
+        x["feature_gb"], x["file_gb"] = r(x["feature_gb"]), r(x["file_gb"])
+        x["last_student"] = str(x["last_student"])
+        base_ = {"student_name": x["student_name"], "student_email": x["student_email"], "agol_account": x["agol_account"],
+                 "entra_status": x["entra_status"], "items": x["items"], "groups_owned": x["groups_owned"],
+                 "feature_gb": x["feature_gb"], "file_gb": x["file_gb"]}
+        out.append({"role": "student", "first_name": first, "last_name": last, "email": x["student_email"], **base_,
+                    "supervisor_department": "", "_key": x["key"]})
+        if x["supervisor_confirmed"]:
+            sf, sl = names.get(x["supervisor"]) or ("", "")
+            out.append({"role": "supervisor", "first_name": sf, "last_name": sl, "email": x["supervisor"], **base_,
+                        "supervisor_department": x["supervisor_department"], "_key": x["key"]})
+        x["supervisor_name"] = " ".join(p for p in (names.get(x["supervisor"]) or ("", "")) if p)
+        x.pop("protected", None); x.pop("email", None)
+    file_rows = notice_file_rows(out)
+    return {"lookup_day": str(day), "window_days": int(window_days), "window_from": str(day - datetime.timedelta(days=int(window_days))),
+            "rule": NOTICE_RULE.format(days=int(window_days), day=day), "students": due, "excluded": excluded,
+            "candidates": len(cands), "file_rows": file_rows, "batch_id": notice_batch_id(file_rows, day) if file_rows else None,
+            "recipients": out}
+
+
+def notice_cell(v):
+    """A value as the file holds it: text, "" for none. The batch id is a hash of these, so a file read back gives the same."""
+    if v is None:
+        return ""
+    if isinstance(v, float):
+        return repr(round(v, 3))
+    return str(v)
+
+
+def notice_file_rows(recipients):
+    """The file's rows (every value text), students first within each account, in a fixed order; no batch id yet."""
+    order = {"student": 0, "supervisor": 1}
+    rs = sorted(recipients, key=lambda o: (str(o.get("agol_account", "")).lower(), order.get(o.get("role"), 9), str(o.get("email", ""))))
+    return [{k: notice_cell(o.get(k)) for k in NOTICE_COLUMNS if k != "notice_batch_id"} for o in rs]
+
+
+def notice_batch_id(file_rows, day):
+    """N<lookup day>-<8 hex>: a hash of the file's rows, so the same list always gets the same id, and an edited file does
+    not match its id."""
+    import hashlib
+    cols = [k for k in NOTICE_COLUMNS if k != "notice_batch_id"]
+    text = "\n".join("\t".join(row.get(k, "") for k in cols) for row in file_rows)
+    day = day if isinstance(day, str) else day.isoformat()
+    return f"N{day.replace('-', '')}-{hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]}"
+
+
+def notice_csv(file_rows, batch_id):
+    """The file for the CRM: one row per recipient, the batch id on every row. Text, utf-8 with a BOM (Excel)."""
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow(NOTICE_COLUMNS)
+    for row in file_rows:
+        w.writerow([batch_id] + [row.get(k, "") for k in NOTICE_COLUMNS[1:]])
+    return "\ufeff" + buf.getvalue()
+
+
+def notice_batches(c):
+    """Every notice batch: from the ledger, and from the site's inbox while the ledger has no row for it; each with its
+    send date and deadline (the send date plus NOTICE_DAYS), from the ledger first."""
+    batches, sent = {}, {}
+    members = {}
+    for t, where in (("ledger.delete_notice", "ledger"), ("site_write.notice_export", "site")):
+        if not _schema_table(c, t):
+            continue
+        cols = columns_in(c, t)
+        src = "source" if "source" in cols else f"'{where}'"
+        for b in rows(c, f"""SELECT batch_id, MIN(exported_at) AS exported_at, MIN({src}) AS source,
+                                    COUNT(*) FILTER (WHERE role = 'student') AS students,
+                                    COUNT(*) FILTER (WHERE role = 'supervisor') AS supervisors
+                             FROM {t} GROUP BY batch_id"""):
+            if b["batch_id"] in batches:
+                continue
+            batches[b["batch_id"]] = {**b, "exported_at": str(b["exported_at"] or "")[:16], "recorded_in": where}
+            members[b["batch_id"]] = rows(c, f"""SELECT role, account_key, recipient_email, entra_status, items FROM {t}
+                                                 WHERE batch_id = %s ORDER BY account_key, role, recipient_email""", [b["batch_id"]])
+    for t, where in (("ledger.delete_noticesent", "ledger"), ("site_write.notice_sent", "site")):
+        if not _schema_table(c, t):
+            continue
+        for s_ in rows(c, f"SELECT batch_id, sent_on, deadline, recorded_at, recorded_by FROM {t} ORDER BY recorded_at"):
+            if s_["batch_id"] not in sent:
+                sent[s_["batch_id"]] = {"sent_on": str(s_["sent_on"]), "deadline": str(s_["deadline"]),
+                                        "sent_recorded_at": str(s_["recorded_at"] or "")[:16], "sent_recorded_in": where}
+    out = []
+    for bid, b in batches.items():
+        out.append({**b, **sent.get(bid, {"sent_on": "", "deadline": "", "sent_recorded_at": "", "sent_recorded_in": ""}),
+                    "members": members.get(bid, [])})
+    return sorted(out, key=lambda b: (b["exported_at"], b["batch_id"]), reverse=True)
+
+
+def notice_batch_state(c, batch_id):
+    """(where the batch's recipients are recorded: "ledger", "site" or None, its send: {sent_on, recorded_in} or None)."""
+    known = None
+    for t, where in (("ledger.delete_notice", "ledger"), ("site_write.notice_export", "site")):
+        if not known and _schema_table(c, t) and one(c, f"SELECT 1 FROM {t} WHERE batch_id = %s LIMIT 1", [batch_id]):
+            known = where
+    for t, where in (("ledger.delete_noticesent", "ledger"), ("site_write.notice_sent", "site")):
+        if _schema_table(c, t):
+            x = one(c, f"SELECT sent_on FROM {t} WHERE batch_id = %s LIMIT 1", [batch_id])
+            if x:
+                return known, {"sent_on": str(x[0]), "recorded_in": where}
+    return known, None
+
+def columns_in(c, table):
+    """The columns of schema.table."""
+    s, _, t = table.partition(".")
+    return {x for (x,) in fetch(c, "SELECT column_name FROM information_schema.columns WHERE table_schema = %s AND table_name = %s", [s, t])}
+
+
+def notices(c, named):
+    """The Notices page: who is due a 30-day notice, with supervisors, and every batch so far (full edition only)."""
+    if not named:
+        return None
+    due = notice_due(c)
+    if due is None:
+        return None
+    due.pop("recipients", None)
+    return {"edition": "full", **due, "notice_days": NOTICE_DAYS, "batches": notice_batches(c),
+            **lookups(c, [x["key"] for x in due["students"]] + [x["supervisor"] for x in due["students"]])}
+
+
 VIEWS = {"dependencies": dependencies, "sweep": sweep, "removals_done": removals_done, "students": students, "base": base,
-         "overview": overview, "history": history, "people": people, "review": review, "backup": backup, "credits": credits, "plan": plan}
+         "overview": overview, "history": history, "people": people, "review": review, "backup": backup, "credits": credits, "plan": plan,
+         "notices": notices}
 KEYED_VIEWS = {"account": account, "group": group, "scope": scope, "sweep_items": sweep_items, "plan_items": plan_items}
