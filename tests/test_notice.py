@@ -129,7 +129,7 @@ def build_pg(c):
     for t in MINE:
         c.execute(f"DROP TABLE IF EXISTS {t}")
     c.execute("CREATE TABLE site.entra_group (group_id text, name text, current_group boolean)")
-    c.executemany("INSERT INTO site.entra_group VALUES (%s, %s, %s)", GROUPS)
+    c.cursor().executemany("INSERT INTO site.entra_group VALUES (%s, %s, %s)", GROUPS)
     c.execute("CREATE TABLE site.entra_membership (key text, group_id text, first_seen date, last_seen date, held_now boolean)")
     c.execute("""CREATE TABLE public.dash_account (key text, "user" text, email text, items bigint, groups_owned bigint,
                  feature_gb double precision, file_gb double precision, protected text, classification text)""")
@@ -146,11 +146,11 @@ def build_pg(c):
         c.execute("INSERT INTO public.agol_entraid_status VALUES (%s, %s, %s, '', '', %s, true)",
                   [k, k, "m1" + E if a == "s4" else "", NOW])   # s4's manager is m1: m1 is named as a manager now
     c.execute("CREATE TABLE public.hist_supervisors (useremail text, manageremail text, managerdepartment text, userdepartment text, lastseen date)")
-    c.executemany("INSERT INTO public.hist_supervisors VALUES (%s, %s, %s, '', %s)", [
+    c.cursor().executemany("INSERT INTO public.hist_supervisors VALUES (%s, %s, %s, '', %s)", [
         ("s1" + E, "m1" + E, "Dept One", "2026-10-01"), ("s2" + E, "m0" + E, "Old", "2026-01-01"),
         ("s2" + E, "m2" + E, "Dept Two", "2026-09-01"), ("s2" + E, "", "", "2026-12-01")])   # newest non-empty: m2
     c.execute("CREATE TABLE public.hist_personnames (email text, firstname text, lastname text, displayname text, lastseen date)")
-    c.executemany("INSERT INTO public.hist_personnames VALUES (%s, %s, %s, '', %s)", [
+    c.cursor().executemany("INSERT INTO public.hist_personnames VALUES (%s, %s, %s, '', %s)", [
         ("s1" + E, "Old", "Name", "2026-01-01"), ("s1" + E, "Ann", "One", "2026-12-01"), ("m1" + E, "Max", "Boss", "2026-12-01")])
     c.execute("CREATE TABLE public.dash_names (key text, name text)")
     c.execute("INSERT INTO public.dash_names VALUES (%s, 'Bo Two')", ["s2" + E])
