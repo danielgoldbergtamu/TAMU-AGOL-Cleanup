@@ -264,7 +264,15 @@ image, checking a run) is in the private kubernetes-config repository, folder `1
   reads the read-only copy the daily job publishes. Check a view moved to the API against what it showed before.
 - **Navigation (Dan, 7 December 2026):**
   - **Removal process:** How removal works, and Cases tested (the restore test matrix, by set id).
-  - **Removal:** Proposed removals, Review, Delete batch, Removals done.
+  - **Removal:** Notices, Proposed removals, Review, Plan a set, Delete batch, Removals done.
+  - **Notices** (D-0210, D-0211, 21 December 2026): students who left a student group in the week to the newest Entra
+    lookup and are now alumni or former students, own content, and hold no current group, with their supervisor
+    (most recent on record, only if still at the university). "Download for CRM" gives one row per recipient with the
+    batch id; the 30 days start on the recorded send date, never on export. Sends are recorded on the workstation
+    (`tools/notice.py`, ledger tables `DELETE_Notice` and `DELETE_NoticeSent`) or by a maintainer's "Mark as sent",
+    the site's only write: schema `site_write`, role `agol_site_write`, `AUTH_MAINTAINER_EMAILS`
+    (`deploy/postgres/site_write.sql`). `tools/notice.py` copies the site's rows into the ledger, which stays the
+    record. The delete tools do not yet refuse before a batch's deadline.
   - **AGOL Backups:** Backup check, and Item sweeps (`#sweep`).
 
   Item sweeps (queries.py `sweep` and `sweep_items`) shows the Lifeboat sweep as of the newest run handed over:

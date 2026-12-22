@@ -151,6 +151,7 @@ a.pill.fbtn.on { color: var(--current); border-color: currentColor; box-shadow: 
 .statuses dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; margin: 0; }
 .statuses dt { padding-top: 1px; } .statuses dd { margin: 0; max-width: 85ch; }
 @media (max-width: 520px) { .statuses dl { grid-template-columns: 1fr; } .statuses dd { margin-bottom: 6px; } }
+.nt-cmds { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; } .nt-cmds dd { margin: 0; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; } .grid2 > div { min-width: 0; }
 h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .note { color: var(--ink-2); font-size: .84rem; margin: 10px 0 0; max-width: 85ch; } span.small { font-size: .78rem; }
 #tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--bg); padding: 7px 10px; border-radius: 4px; font-size: .8rem; line-height: 1.4; max-width: 300px; z-index: 9; }
@@ -171,7 +172,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
   <div class="navrow"><span class="navlabel">People</span><a href="#accounts">Accounts</a><a href="#users">Largest owners</a><a href="#people">Multi-Account Holders</a><a href="#students">Students</a><a href="#entragroups">Entra groups</a></div>
   <div class="navrow"><span class="navlabel">Content</span><a href="#content">Content</a><a href="#items">Largest layers</a></div>
   <div class="navrow"><span class="navlabel">Removal process</span><a href="#process">How removal works</a><a href="#tested">Cases tested</a></div>
-  <div class="navrow"><span class="navlabel">Removal</span><a href="#removals">Proposed removals</a><a href="#review">Review</a><a href="#plan">Plan a set</a><a href="#batch">Delete batch</a><a href="#removed">Removals done</a></div>
+  <div class="navrow"><span class="navlabel">Removal</span><a href="#notices">Notices</a><a href="#removals">Proposed removals</a><a href="#review">Review</a><a href="#plan">Plan a set</a><a href="#batch">Delete batch</a><a href="#removed">Removals done</a></div>
   <div class="navrow"><span class="navlabel">AGOL Backups</span><a href="#backup">Backup check</a><a href="#sweep">Item sweeps</a><a href="#usersweep">User sweeps</a></div>
   <div class="navrow"><span class="navlabel">Item dependencies</span><a href="#deps">Progress</a></div>
 </nav>
@@ -204,6 +205,31 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     <div class="tiles" id="bintiles"></div><div class="tw" id="bintable"></div></div>
 </section>
 
+<section class="panel stack" id="notices">
+  <div class="card"><h2>Notices</h2>
+    <p class="lede">Students who have just left: they get 30 days to handle their data before it is deleted, and so does their
+      supervisor, if they have one. This page lists who is due that notice now, gives the file for the CRM, and keeps every
+      batch sent, with its deadline. Nothing is sent or deleted from this page.</p>
+    <p class="note" id="nt-rule"></p>
+    <div class="tiles" id="nt-tiles"></div></div>
+  <div class="card"><h3>Due a notice now</h3>
+    <p class="note">One row per student. The file has a row for each student, and one for their supervisor when a supervisor is on
+      record and still at the university (named as a manager in the newest Entra lookup, or holding a current account). A supervisor
+      who cannot be confirmed is shown here and left out of the file. A student with no supervisor gets no other contact.</p>
+    <div class="controls"><a class="pill fbtn" id="nt-csv" href="/api/v1/notice-csv">Download for CRM (CSV)</a>
+      <span class="note" id="nt-batch"></span></div>
+    <div id="nt-mark"></div>
+    <div class="tw tall" id="nt-due"></div></div>
+  <div class="card"><h3>Batches</h3>
+    <p class="note">Every batch recorded, when it was made, when it was sent, and its deadline: the send date plus 30 days. The 30
+      days start when the send is recorded, not when the file is made. "Site" in Recorded means the send was recorded on this page
+      and is not yet in the ledger: the next <code>tools/notice.py</code> command copies it there.</p>
+    <div class="tw" id="nt-batches"></div><div id="nt-members"></div></div>
+  <div class="card"><h3>On the workstation</h3>
+    <p class="note">The same steps without this page. The file goes to reports/notices and names people: keep it on a
+      university-managed computer.</p>
+    <dl class="nt-cmds" id="nt-cmds"></dl></div>
+</section>
 <section class="panel stack" id="removals">
   <div class="card"><h2>Proposed removals</h2>
   <p class="lede">From this run's delete-status dry run. <b>Proposals for review only.</b> Nothing is removed until the maintainer has reviewed a specific set and approved it in writing, and no content before a verified backup.</p></div>
@@ -275,6 +301,7 @@ h3 { font-size: .95rem; margin: 6px 0 8px; } .muted { color: var(--ink-3); } .no
     directory classification, Entra status or cleanup classification differs from one capture day to the next, so graduates show
     the day they stopped being current students. Entra status changes only on the days a new Entra lookup was handed over.</p>
   <div class="tiles" id="st-tiles"></div><p class="note" id="st-about"></p></div>
+  <div class="card" id="st-notice"><h3>Due a 30-day notice</h3><p class="note" id="st-notice-about"></p><div class="tw" id="st-notice-list"></div></div>
   <div class="card"><h3>Changes from one capture day to the next</h3>
     <div class="controls"><label for="st-cq">Search <input id="st-cq" type="search" placeholder="name, major, college, department"></label>
       <span>Showing <b id="st-cshown"></b></span><button type="button" class="pill fbtn" id="st-ccsv">Download changes (CSV)</button></div>
@@ -1448,6 +1475,92 @@ document.addEventListener("click", e => { if (e.target?.id !== "rw-svg") return;
   const text = svgEl.outerHTML.replace(/var\(--([a-z0-9-]+)\)/g, (m, v) => css.getPropertyValue("--" + v).trim() || m);
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
   a.download = "agol-removal-workflow.svg"; a.click(); });
+/* The 30-day notice (D-0210, D-0211, 21 December 2026): who is due one, the CRM file, and every batch with its deadline.
+   Dan: "I need a way that I can export a list of all of the students who graduated last week + their supervisors". */
+const NT = { write: null };
+const ntStatus = s => `<span class="pill ${s === "alumni" ? "kept" : "flagged"}">${esc(s)}</span>`;
+const ntSup = x => !x.supervisor ? '<span class="muted">none on record</span>'
+  : `${x.supervisor_name ? esc(x.supervisor_name) + "<br>" : ""}<span class="small">${esc(x.supervisor)}</span>`
+    + `<br><span class="${x.supervisor_confirmed ? "muted" : "bk-bad"} small">${esc(x.supervisor_confirmed ? x.supervisor_check : "not confirmed at the university: not in the file")}</span>`;
+const ntCols = full => [{ h: "Student", f: x => who(x.key, "", false), w: 1 }, { h: "Entra now", f: x => ntStatus(x.entra_status) },
+  { h: "Last in a student group", k: "last_student" }, { h: "Items", n: 1, k: "items" }, { h: "Groups owned", n: 1, k: "groups_owned" },
+  ...(full ? [{ h: "Feature", n: 1, f: x => gb(x.feature_gb) }, { h: "File", n: 1, f: x => gb(x.file_gb) }] : []),
+  { h: "Supervisor", f: ntSup, w: 1 }];
+const daysLeft = d => { if (!d) return ""; const t = Math.round((new Date(d + "T00:00:00") - new Date(new Date().toDateString())) / 864e5);
+  return t >= 0 ? `${n(t)} days left` : `<b>ended ${n(-t)} days ago</b>`; };
+async function ntWrite() {
+  if (NT.write || !SERVED) return NT.write || { can_write: false };
+  try { const r = await fetch("/api/v1/notice-write", { credentials: "same-origin", headers: { Accept: "application/json" } });
+    NT.write = r.ok ? await r.json() : { can_write: false }; } catch (e) { NT.write = { can_write: false }; }
+  return NT.write;
+}
+async function ntMarkSent(batch, day, btn) {
+  if (!confirm(`Record batch ${batch} as sent on ${day}? Its deadline will be 30 days later. This cannot be undone here.`)) return;
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/v1/notice-sent", { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json", "X-CSRF-Token": NT.write.token },
+      body: JSON.stringify({ batch_id: batch, sent_on: day }) });
+    const x = await r.json().catch(() => ({}));
+    if (!r.ok) { alert(x.detail || `Not recorded (${r.status}).`); btn.disabled = false; return; }
+    alert(`Recorded: batch ${x.batch_id} sent on ${x.sent_on}. Deadline ${x.deadline}.`);
+    await apiData("notices", true); noticesView(); studentsNotices(true);
+  } catch (e) { alert("Not recorded: the site could not be reached."); btn.disabled = false; }
+}
+const ntDatePick = id => `<label>Sent on <input type="date" id="${id}" value="${new Date().toLocaleDateString("en-CA")}" max="${new Date().toLocaleDateString("en-CA")}"></label>`;
+async function noticesView() {
+  const X = adopt(await apiData("notices"));
+  if (!X) { $("#nt-tiles").innerHTML = ""; $("#nt-rule").innerHTML = viewStatus.notices === 404 || !SERVED
+      ? "The notices page names people, so it appears only in the full edition on the site."
+      : "The notices could not be loaded. Try reloading the page."; return; }
+  const W = await ntWrite(), st = X.students, sups = X.file_rows.filter(r => r.role === "supervisor").length;
+  $("#nt-rule").innerHTML = `Who is due: ${esc(X.rule)}. Window: ${esc(X.window_from)} to ${esc(X.lookup_day)}.`;
+  $("#nt-tiles").innerHTML = [["Due a notice", n(st.length), `${n(st.filter(x => x.entra_status === "alumni").length)} alumni, ${n(st.filter(x => x.entra_status !== "alumni").length)} former students`],
+    ["Supervisors in the file", n(sups), `${n(st.filter(x => x.supervisor).length)} on record, ${n(st.filter(x => x.supervisor && !x.supervisor_confirmed).length)} not confirmed`],
+    ["Left out", n(X.excluded.owns_nothing + X.excluded.protected + X.excluded.already_noticed), `${n(X.excluded.owns_nothing)} own nothing, ${n(X.excluded.protected)} protected, ${n(X.excluded.already_noticed)} noticed before`],
+    ["Batches", n(X.batches.length), `${n(X.batches.filter(b => b.sent_on).length)} sent`]]
+    .map(([l, v, nn]) => `<div class="tile"><span class="l">${l}</span><span class="v">${v}</span><span class="n">${nn}</span></div>`).join("");
+  $("#nt-csv").hidden = !X.batch_id;
+  $("#nt-batch").innerHTML = X.batch_id ? `Batch <b>${esc(X.batch_id)}</b>: ${n(X.file_rows.length)} rows. The id is on every row; the same list always gets the same id.`
+    : "Nobody is due a notice now.";
+  $("#nt-mark").innerHTML = !X.batch_id ? "" : W.can_write
+    ? `<div class="controls">${ntDatePick("nt-day")}<button type="button" id="nt-send">Mark batch ${esc(X.batch_id)} as sent</button>
+       <span class="note">Records this batch and the day it was sent. Do it once the CRM has sent the message.</span></div>`
+    : `<p class="note">${esc(W.why || "")} After the CRM has sent it: <code>python tools/notice.py record --csv AGOL-notices_${esc(X.batch_id)}.csv</code>,
+       then <code>python tools/notice.py sent --batch ${esc(X.batch_id)} --on YYYY-MM-DD</code>.</p>`;
+  if ($("#nt-send")) $("#nt-send").onclick = e => ntMarkSent(X.batch_id, $("#nt-day").value, e.target);
+  table("#nt-due", ntCols(true), st);
+  const bcols = [{ h: "Batch", f: b => `<a href="#" data-b="${esc(b.batch_id)}">${esc(b.batch_id)}</a>` }, { h: "Made", f: b => `${esc(b.exported_at)}<br><span class="muted small">${esc(b.source)}</span>` },
+    { h: "Students", n: 1, k: "students" }, { h: "Supervisors", n: 1, k: "supervisors" },
+    { h: "Sent on", f: b => b.sent_on ? esc(b.sent_on) : W.can_write ? `${ntDatePick("nt-d-" + b.batch_id)} <button type="button" data-send="${esc(b.batch_id)}">Mark as sent</button>`
+        : `<span class="muted">not recorded</span>` },
+    { h: "Deadline", f: b => b.deadline ? `${esc(b.deadline)}<br><span class="small">${daysLeft(b.deadline)}</span>` : "" },
+    { h: "Recorded", f: b => esc(b.sent_recorded_in && b.sent_recorded_in !== b.recorded_in ? `batch: ${b.recorded_in}; send: ${b.sent_recorded_in}` : b.recorded_in) }];
+  if (!X.batches.length) $("#nt-batches").innerHTML = '<p class="note">No batch has been recorded yet.</p>';
+  else table("#nt-batches", bcols, X.batches, { onRender: () => {
+    $("#nt-batches").querySelectorAll("[data-send]").forEach(b => b.onclick = () => ntMarkSent(b.dataset.send, document.getElementById("nt-d-" + b.dataset.send).value, b));
+    $("#nt-batches").querySelectorAll("[data-b]").forEach(a => a.onclick = e => { e.preventDefault();
+      const b = X.batches.find(v => v.batch_id === a.dataset.b);
+      $("#nt-members").innerHTML = `<h4>Batch ${esc(b.batch_id)}</h4><div class="tw" id="nt-mem"></div>`;
+      table("#nt-mem", [{ h: "Role", k: "role" }, { h: "Account", f: m => who(m.account_key, "", false), w: 1 }, { h: "Sent to", k: "recipient_email" },
+        { h: "Entra then", k: "entra_status" }, { h: "Items", n: 1, k: "items" }], b.members); }); } });
+  const cmds = [["Who is due now", "python tools/notice.py due --show"], ["Make the file and record the batch", "python tools/notice.py export"],
+    ["Record a file downloaded here", "python tools/notice.py record --csv <file>"], ["Record the send", "python tools/notice.py sent --batch <id> --on YYYY-MM-DD"],
+    ["Every batch and its deadline", "python tools/notice.py list"]];
+  $("#nt-cmds").innerHTML = cmds.map(([l, c]) => `<dt>${esc(l)}</dt><dd><code>${esc(c)}</code> <button type="button" class="pill fbtn" data-copy="${esc(c)}">Copy</button></dd>`).join("");
+  $("#nt-cmds").querySelectorAll("[data-copy]").forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy).then(() => { b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1500); }));
+}
+// People > Students (D-0211, 1B): the same list, short, with a link to the Notices page
+async function studentsNotices(fresh) {
+  const X = adopt(await apiData("notices", fresh));
+  if (!X) { $("#st-notice").hidden = true; return; }
+  $("#st-notice").hidden = false;
+  const sent = X.batches.filter(b => b.sent_on).length;
+  $("#st-notice-about").innerHTML = `${n(X.students.length)} students left a student group in the week to the Entra lookup of ${esc(X.lookup_day)}, are now alumni
+    or former students, and own content: they are due a 30-day notice. ${n(X.batches.length)} batches recorded, ${n(sent)} sent.
+    <a href="#notices">Notices</a> has the file for the CRM and the deadlines.`;
+  table("#st-notice-list", ntCols(false), X.students);
+}
 /* The deletion ledger (7 December 2026, kubernetes-config#230): delete, make-private and disable sets (#239). */
 const OPNAME = { "delete": "delete", "make-private": "make content private", "disable": "disable accounts" };
 const DONE_WORD = { "delete": "removed", "make-private": "made private", "disable": "changed" };
@@ -1911,7 +2024,7 @@ function testedView() {
     { h: "Status", f: x => x.ok ? '<span class="bk-ok">passed</span>' : '<span class="muted">to test</span>' },
     { h: "Sets", f: x => (x.sets || []).map(id => `<a href="#set:${encodeURIComponent(id)}">${esc(id.replace("20261207-test-delete-", "test "))}</a>`).join("<br>") }], CASES);
 }
-const REDRAW = { deps: () => depsView(), sweep: () => sweepView(), usersweep: () => usersView(), credits: () => creditsView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), plan: () => planView(), batch: () => batchView(), backup: () => backupView(), students: () => studentsView() };
+const REDRAW = { deps: () => depsView(), sweep: () => sweepView(), usersweep: () => usersView(), credits: () => creditsView(), tested: () => testedView(), removed: () => { removedView(); removedList(); }, overview: () => overview(), removals: () => removals(), units: () => units(), content: () => { content(); itemList(); }, accounts: () => accountList(), entragroups: () => groupList(), plan: () => planView(), batch: () => batchView(), backup: () => backupView(), students: () => { studentsView(); studentsNotices(); }, notices: () => noticesView() };
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || "overview";
   $("#backup")?.classList.remove("bk-single");
