@@ -80,10 +80,10 @@ def test_ledger_tables():
         # the site's inbox copied in once (a DuckDB file stands in for Postgres's schema site_write)
         pg = duckdb.connect(os.path.join(d, "site.duckdb"))
         pg.execute("CREATE SCHEMA site_write")
-        pg.execute("""CREATE TABLE site_write.notice_export (batch_id VARCHAR, exported_at TIMESTAMPTZ, role VARCHAR, account_key VARCHAR,
+        pg.execute("""CREATE TABLE site_write.notice_export (batch_id VARCHAR, exported_at TIMESTAMP, role VARCHAR, account_key VARCHAR,
                       recipient_email VARCHAR, student_email VARCHAR, entra_status VARCHAR, items INTEGER, groups_owned INTEGER,
                       feature_gb DOUBLE, file_gb DOUBLE, rule VARCHAR, recorded_by VARCHAR)""")
-        pg.execute("CREATE TABLE site_write.notice_sent (batch_id VARCHAR, sent_on DATE, deadline DATE, recorded_at TIMESTAMPTZ, recorded_by VARCHAR)")
+        pg.execute("CREATE TABLE site_write.notice_sent (batch_id VARCHAR, sent_on DATE, deadline DATE, recorded_at TIMESTAMP, recorded_by VARCHAR)")
         site = "N20261221-89abcdef"
         pg.execute("INSERT INTO site_write.notice_export VALUES (?, now(), 'student', ?, ?, ?, 'former student', 3, 1, 0.5, 0, 'rule', ?)",
                    [site, "b" + E, "b" + E, "b" + E, "boss" + E])

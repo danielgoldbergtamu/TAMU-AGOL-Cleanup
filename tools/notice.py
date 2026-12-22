@@ -189,8 +189,10 @@ def pull(con, pg):
             cur = pg.execute(sql)
             cols = [d[0] for d in cur.description]
             return [{k: local(v) for k, v in zip(cols, row)} for row in cur.fetchall()]
-        except Exception:
-            return None   # the site's write path is not set up (no schema site_write): nothing to copy
+        except Exception as e:
+            if any(w in str(e).lower() for w in ("does not exist", "permission denied")):
+                return None   # the site's write path is not set up (no schema site_write): nothing to copy
+            raise
     exports = read("SELECT batch_id, exported_at, role, account_key, recipient_email, student_email, entra_status, items, "
                    "groups_owned, feature_gb, file_gb, rule, recorded_by FROM site_write.notice_export ORDER BY batch_id, account_key, role")
     sends = read("SELECT batch_id, sent_on, deadline, recorded_at, recorded_by FROM site_write.notice_sent ORDER BY recorded_at")
