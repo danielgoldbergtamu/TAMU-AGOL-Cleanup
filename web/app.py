@@ -2,7 +2,8 @@
 
 The page (dashboard/full_template.html, in the image) holds no data. It asks /api/v1/<view> for each view, which
 this app answers from PostgreSQL as the site's read-only role (agol_site, the PG* variables; the queries are
-dashboard/queries.py). This app never writes a database and never touches ArcGIS Online.
+dashboard/queries.py). It never touches ArcGIS Online. It writes one thing only, and only when it is set up for it: a
+maintainer's "Mark as sent" on the Notices page (D-0211, 2B), into schema site_write as its own role (below).
 
 Who gets in (fail closed: with neither setting, nobody does):
   AUTH_REQUIRED_ROLE    a role the Auth0 user must have, read from the ID token's AUTH_ROLES_CLAIM
@@ -17,12 +18,19 @@ Settings (environment, or .env beside the repository):
   PGHOST, PGDATABASE, PGUSER, PGPASSWORD   the database, as the site's read-only role
   AGOL_WEB_ENV=development and AUTH_DISABLED=1         sign-in off, for a local test only; refused otherwise
 
+The one write, "Mark as sent" on the Notices page (fail closed: without every one of these, the button is not shown and
+the endpoint refuses):
+  AUTH_MAINTAINER_EMAILS   comma-separated addresses that may record a send (signed in, with a verified address)
+  SITE_WRITE_PGUSER, SITE_WRITE_PGPASSWORD   a role that may only INSERT into and SELECT from schema site_write's
+                           notice_export and notice_sent (same PGHOST and PGDATABASE). Not agol_site, which stays read-only.
+
 Run:  uvicorn web.app:app --host 0.0.0.0 --port 8000
 """
 import asyncio
 import collections
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -30,7 +38,7 @@ import time
 
 import psycopg
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, Response, JSONResponse, RedirectResponse, StreamingResponse
 from starlette.middleware.sessions import SessionMiddleware
@@ -56,6 +64,9 @@ REQUIRED_ROLE = os.environ.get("AUTH_REQUIRED_ROLE", "").strip()
 ROLES_CLAIM = os.environ.get("AUTH_ROLES_CLAIM", "").strip()
 ALLOWED_EMAILS = {e.strip().lower() for e in os.environ.get("AUTH_ALLOWED_EMAILS", "").split(",") if e.strip()}
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+MAINTAINER_EMAILS = {e.strip().lower() for e in os.environ.get("AUTH_MAINTAINER_EMAILS", "").split(",") if e.strip()}
+SITE_WRITE_USER = os.environ.get("SITE_WRITE_PGUSER", "").strip()
+SITE_WRITE_PASSWORD = os.environ.get("SITE_WRITE_PGPASSWORD", "")
 SESSION_SECRET = os.environ.get("SESSION_SECRET") or (secrets.token_urlsafe(48) if DEV else "")
 if not SESSION_SECRET:
     sys.exit("SESSION_SECRET is not set. Refusing to start.")
@@ -132,7 +143,8 @@ async def callback(request: Request):
         request.session.clear()
         return HTMLResponse("<h1>Not authorized</h1><p>Your account is signed in but has not been given access to this "
                             "dashboard. Ask the maintainer for access.</p><p><a href='/logout'>Sign out</a></p>", status_code=403)
-    request.session["user"] = {"email": claims.get("email"), "name": claims.get("name"), "expires": time.time() + SESSION_HOURS * 3600}
+    request.session["user"] = {"email": claims.get("email"), "name": claims.get("name"), "expires": time.time() + SESSION_HOURS * 3600,
+                               "email_verified": claims.get("email_verified", True) is not False}
     return RedirectResponse(request.session.pop("next", "/"))
 
 
@@ -227,7 +239,9 @@ VIEW_CACHE_BYTES = int(float(os.environ.get("AGOL_VIEW_CACHE_MB", "200")) * 1024
 _VERSION_PARTS = {"public._pg_sync": "SELECT MAX(synced_at) FROM public._pg_sync",
                   "sweep._pg_sync": "SELECT MAX(synced_at) FROM sweep._pg_sync",
                   "ledger._pg_sync": "SELECT MAX(synced_at) FROM ledger._pg_sync",
-                  "public._pg_sync_log": "SELECT MAX(logged_at) FROM public._pg_sync_log WHERE source = 'site'"}
+                  "public._pg_sync_log": "SELECT MAX(logged_at) FROM public._pg_sync_log WHERE source = 'site'",
+                  # a send recorded on the Notices page (D-0211, 2B): the page shows it at once
+                  "site_write.notice_sent": "SELECT MAX(recorded_at)::timestamp FROM site_write.notice_sent"}
 
 
 class ViewCache:
@@ -443,6 +457,175 @@ def evidence_data(request: Request, kind: str, key: str, format: str = "json"):
         return Response("﻿" + out.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="evidence_{key}.csv"', "Cache-Control": "no-store"})
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+# The 30-day notice (D-0210, D-0211, 21 December 2026; dashboard/queries.py notice_due, tools/notice.py).
+#
+# The file for the CRM: the list of who is due a notice now, one row per recipient, with its batch id. Downloading it
+# records nothing (a GET changes nothing). The batch is recorded either on the workstation (tools/notice.py record --csv
+# <file>, then sent --batch <id> --on <day>), or here by a maintainer's "Mark as sent" (2B), which records the batch and
+# its send date together.
+#
+# "Mark as sent" is this site's only write, so it is narrow and fails closed:
+#   - only a signed-in maintainer (AUTH_MAINTAINER_EMAILS, a verified address) may use it;
+#   - only from this site's own pages: the Origin (or Referer) must be the site's, the body must be JSON (a form on
+#     another site cannot send that without the browser asking first), and it must carry this session's token
+#     (/api/v1/notice-write), compared in constant time;
+#   - it writes as its own role (SITE_WRITE_PGUSER), which may only insert into and read schema site_write. Never the
+#     ledger schema: tools/ledger_pg.py replaces that whole from the workstation's file, which would lose the row. The
+#     workstation copies site_write's rows into its ledger (tools/notice.py pull), so the ledger stays the one record;
+#   - a batch it has not been given (no ledger or site row) is recorded only if the list due now still makes that same
+#     batch id, so what is recorded is what was downloaded; and a batch is sent once, whichever side recorded it.
+NOTICE_BATCH_RE = re.compile(r"^N\d{8}-[0-9a-f]{8}$")
+
+
+def _notice_file(cur):
+    due = queries.notice_due(cur)
+    if due is None:
+        raise HTTPException(status_code=404)
+    return due
+
+
+@app.get("/api/v1/notice-csv")
+def notice_csv(request: Request):
+    """Who is due a 30-day notice now, as the CRM's file (full edition only). Records nothing."""
+    require_user(request)
+    cur = serving_db()
+    try:
+        due = _notice_file(cur)
+    finally:
+        cur.close()
+    if not due["file_rows"]:
+        raise HTTPException(status_code=404, detail="Nobody is due a notice.")
+    return Response(queries.notice_csv(due["file_rows"], due["batch_id"]).encode("utf-8"), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="AGOL-notices_{due["batch_id"]}.csv"',
+                             "Cache-Control": "no-store"})
+
+
+def is_maintainer(user):
+    email = (user.get("email") or "").strip().lower()
+    return bool(MAINTAINER_EMAILS) and bool(email) and email in MAINTAINER_EMAILS and user.get("email_verified", True) is not False
+
+
+def _origin(url):
+    from urllib.parse import urlsplit
+    p = urlsplit(url or "")
+    return f"{p.scheme}://{p.netloc}".lower() if p.scheme and p.netloc else ""
+
+
+def same_origin(request: Request):
+    """True when the request came from one of this site's own pages."""
+    want = _origin(PUBLIC_URL or str(request.base_url))
+    got = request.headers.get("origin") or _origin(request.headers.get("referer", ""))
+    return bool(want) and got.lower() == want
+
+
+def csrf_token(request: Request):
+    tok = request.session.get("csrf")
+    if not tok:
+        tok = request.session["csrf"] = secrets.token_urlsafe(32)
+    return tok
+
+
+def site_write_pg():
+    """A connection as the site's writing role, or None when it is not set up."""
+    if not (SITE_WRITE_USER and SITE_WRITE_PASSWORD):
+        return None
+    return psycopg.connect("", user=SITE_WRITE_USER, password=SITE_WRITE_PASSWORD, connect_timeout=5, autocommit=True,
+                           application_name="agol site write", options="-c search_path=site_write")
+
+
+def notice_write_state(user, cur):
+    """(may this user record a send here, why not)."""
+    if not MAINTAINER_EMAILS or not (SITE_WRITE_USER and SITE_WRITE_PASSWORD):
+        return False, "The site's write path is not set up: record sends on the workstation (tools/notice.py)."
+    if not is_maintainer(user):
+        return False, "Only a maintainer can record a send here."
+    try:
+        ok = cur.execute("SELECT to_regclass('site_write.notice_sent') IS NOT NULL AND to_regclass('site_write.notice_export') IS NOT NULL").fetchone()[0]
+    except psycopg.Error:
+        ok = False
+    if not ok:
+        return False, "The site's write tables are not there yet: record sends on the workstation (tools/notice.py)."
+    return True, ""
+
+
+@app.get("/api/v1/notice-write")
+def notice_write(request: Request):
+    """Whether the signed-in user may use "Mark as sent", and the token its request must carry."""
+    user = require_user(request)
+    cur = serving_db()
+    try:
+        ok, why = notice_write_state(user, cur)
+    finally:
+        cur.close()
+    return JSONResponse({"can_write": ok, "why": why, "token": csrf_token(request) if ok else None},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/v1/notice-sent")
+def notice_sent(request: Request, body: dict = Body(...)):
+    """Records that a notice batch was sent, on a day: a maintainer only, from this site's page (see above)."""
+    import datetime
+    user = require_user(request)
+    if not is_maintainer(user):
+        raise HTTPException(status_code=403, detail="Only a maintainer can record a send.")
+    if not same_origin(request) or not (request.headers.get("content-type") or "").lower().startswith("application/json"):
+        raise HTTPException(status_code=403, detail="Not from this site's page.")
+    tok = request.session.get("csrf") or ""
+    if not tok or not secrets.compare_digest(str(request.headers.get("x-csrf-token") or ""), tok):
+        raise HTTPException(status_code=403, detail="The page's token is missing or old: reload the page.")
+    batch_id, sent_on = str(body.get("batch_id") or ""), str(body.get("sent_on") or "")
+    if not NOTICE_BATCH_RE.match(batch_id):
+        raise HTTPException(status_code=400, detail="Not a notice batch id.")
+    try:
+        day = datetime.date.fromisoformat(sent_on)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The send date must be YYYY-MM-DD.") from None
+    lookup = datetime.datetime.strptime(batch_id[1:9], "%Y%m%d").date()
+    if day > datetime.date.today() or day < lookup:
+        raise HTTPException(status_code=400, detail=f"The send date must be between the batch's Entra lookup ({lookup}) and today.")
+    cur = serving_db()
+    try:
+        ok, why = notice_write_state(user, cur)
+        if not ok:
+            raise HTTPException(status_code=503, detail=why)
+        known, sent = queries.notice_batch_state(cur, batch_id)
+        if sent:
+            raise HTTPException(status_code=409, detail=f"Batch {batch_id} was recorded as sent on {sent['sent_on']} already.")
+        recips = None
+        if not known:   # not recorded anywhere: only the list due now, if it is still this batch
+            due = _notice_file(cur)
+            if due["batch_id"] != batch_id:
+                raise HTTPException(status_code=409, detail=(
+                    f"The list due now is no longer batch {batch_id} (it is {due['batch_id'] or 'empty'}): the data changed "
+                    "since the file was downloaded. Record the file you sent on the workstation: tools/notice.py record --csv <file>."))
+            recips, rule = due["recipients"], due["rule"]
+    finally:
+        cur.close()
+    who = (user.get("email") or "").strip().lower()
+    deadline = day + datetime.timedelta(days=queries.NOTICE_DAYS)
+    con = site_write_pg()
+    if con is None:
+        raise HTTPException(status_code=503, detail="The site's write path is not set up.")
+    try:
+        with con.transaction():
+            if recips:
+                for o in recips:
+                    con.execute("""INSERT INTO site_write.notice_export (batch_id, exported_at, role, account_key, recipient_email,
+                                   student_email, entra_status, items, groups_owned, feature_gb, file_gb, rule, recorded_by)
+                                   VALUES (%s, now(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                [batch_id, o["role"], o["_key"].lower(), o["email"], o["student_email"], o["entra_status"],
+                                 int(o["items"] or 0), int(o["groups_owned"] or 0), float(o["feature_gb"] or 0),
+                                 float(o["file_gb"] or 0), rule, who])
+            con.execute("INSERT INTO site_write.notice_sent (batch_id, sent_on, deadline, recorded_at, recorded_by) "
+                        "VALUES (%s, %s, %s, now(), %s)", [batch_id, day, deadline, who])
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(status_code=409, detail=f"Batch {batch_id} was recorded as sent already.") from None
+    finally:
+        con.close()
+    return JSONResponse({"batch_id": batch_id, "sent_on": day.isoformat(), "deadline": deadline.isoformat(),
+                         "recorded": "batch and send" if recips else "send"}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/v1/{view}")

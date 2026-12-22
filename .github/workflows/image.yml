@@ -54,6 +54,8 @@ jobs:
           python tests/test_pg_sync.py
           python tests/test_web_pg_retry.py
           python tests/test_web_cache.py
+          python tests/test_notice.py
+          python tests/test_web_notice.py
 
   build-and-push:
     needs: test-postgres
